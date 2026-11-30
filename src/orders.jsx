@@ -27,9 +27,25 @@ const num1 = (v) => { const n = parseInt(String(v).replace(/[^\d-]/g, ''), 10); 
 // 주문은 오클릭(핀카)·사방넷(하타)만 (2026-10-12 판매처 주문 형식 삭제: 상반기 넣을 때만 썼고, 다시 올리면 두 번 세어짐)
 
 // 오클릭 판매처명 → 플랫폼 ('2. 29CM(하타)' → 29CM). 시딩·샘플·B2B·오프라인은 이름 그대로 (CS 데일리에는 안 들어감)
+// 쉼표·띄어쓰기는 하나로 맞춤: 파일 종류에 따라 '본사출고_샘플, 기타' / '본사출고_샘플  기타'로 달라져 같은 주문이 두 번 저장됐음 (2026-11-30)
 function oclickPlatform(name) {
-  const s = String(name || '').replace(/^\s*\d+\.\s*/, '').replace(/\((하타|핀카)\)\s*$/i, '').trim();
+  const s = String(name || '').replace(/^\s*\d+\.\s*/, '').replace(/\((하타|핀카)\)\s*$/i, '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
   return normPlatform(s) || '기타';
+}
+
+// 오클릭 줄이 이미 다른 판매처 이름으로 저장돼 있으면 건너뜀 (2026-11-30)
+//   중복 확인은 '판매처 + 키'라서 오클릭에서 판매처 이름이 바뀌면('이구홈(오프라인)' → '101 29홈(오프라인) 더현대서울')
+//   같은 주문이 새 줄로 또 저장됐음(9~10월 560줄, 모두 시딩·샘플·오프라인). 오클릭 키는 판매처와 상관없이 주문 줄마다 하나
+async function skipOclickSavedElsewhere(rows) {
+  const keys = [...new Set(rows.filter(r => String(r.key || '').startsWith('OC')).map(r => r.key))];
+  if (!keys.length) return rows;
+  const saved = new Map();
+  for (let i = 0; i < keys.length; i += 200) {
+    const { data, error } = await db.from('order_items').select('platform,source_key').in('source_key', keys.slice(i, i + 200));
+    if (error) throw error;
+    data.forEach(e => saved.set(e.source_key, e.platform));
+  }
+  return rows.filter(r => !saved.has(r.key) || saved.get(r.key) === r.platform);
 }
 // 오클릭 날짜: 판매처주문번호 안의 날짜(= 고객 주문일), 없으면 오클릭 입력일
 function oclickWhen(r) {
@@ -76,6 +92,7 @@ function cancelSeenDate(orderDate) {
 const ORDER_UPLOAD = {
   table: 'order_items',
   linkProducts: false,
+  prepare: skipOclickSavedElsewhere,
   // 사방넷은 취소·반품이 같은 줄의 주문상태로 바뀜 → 다시 올리면 상태를 새로 (오클릭은 취소가 별도 줄이라 필요 없음)
   updateStatusOf: (r) => String(r.source_key || '').startsWith('SB'),
   // 상태가 바뀌어 처음으로 취소가 된 줄은 확인한 날도 같이 기록
