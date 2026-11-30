@@ -130,20 +130,30 @@ const BACKUP_TABLES = [
 ];
 const lastBackupOf = (codes) => ((codes || []).find(c => c.group_key === 'backup_log') || {}).label || '';
 
-// 엑셀 백업: 표마다 시트 하나 (엑셀 한 칸은 32,767자까지 · 목록·객체는 글자로)
-async function buildBackupWorkbook(setBusy) {
-  const wb = XLSX.utils.book_new();
+// 복구용 원본: DB 표를 그대로 받아 둠 → zip 안 복구용_원본/시트이름_표이름.csv
+//   2026-11-30: 예전엔 엑셀 한 파일(표마다 시트)이었는데 주문이 10만 줄을 넘자 엑셀 만들기가 'Invalid array length'로 멈춤
+//   → 표마다 CSV (크기 한도 없음 · 긴 글도 안 잘림 · Supabase 표 화면 'Import data from CSV'로 바로 다시 넣을 수 있음)
+async function fetchBackupTables(setBusy) {
   const counts = [], data = {};
   for (const [table, sheet] of BACKUP_TABLES) {
     setBusy(`${sheet} 받는 중...`);
-    let rows = [];
-    try { rows = await fetchAll(() => db.from(table).select('*').order('id')); } catch { continue; }   // 없는 표는 건너뜀
-    data[table] = rows;
-    const clean = rows.map(r => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v === null ? '' : typeof v === 'object' ? JSON.stringify(v).slice(0, 32000) : String(v).length > 32000 ? String(v).slice(0, 32000) : v])));
-    XLSX.utils.book_append_sheet(wb, clean.length ? XLSX.utils.json_to_sheet(clean) : XLSX.utils.aoa_to_sheet([['(비어 있음)']]), sheet);
-    counts.push(`${sheet} ${rows.length}`);
+    try { data[table] = await fetchAll(() => db.from(table).select('*').order('id')); } catch { continue; }   // 없는 표는 건너뜀
+    counts.push(`${sheet} ${data[table].length}`);
   }
-  return { wb, counts, data };
+  return { counts, data };
+}
+
+// 줄 목록 → CSV 글자 (칸 = 모든 줄의 칸 이름, 목록·객체는 JSON 글자로, 쉼표·따옴표·줄바꿈이 있으면 따옴표로 감쌈)
+function rowsToCsv(rows) {
+  const cols = [];
+  const seen = new Set();
+  rows.forEach(r => Object.keys(r).forEach(k => { if (!seen.has(k)) { seen.add(k); cols.push(k); } }));
+  const cell = (v) => {
+    if (v === null || v === undefined) return '';
+    const s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  return [cols.map(cell).join(','), ...rows.map(r => cols.map(k => cell(r[k])).join(','))].join('\r\n');
 }
 
 // 29CM 반품·교환 정리 버튼 설치 (2026-10-19): 즐겨찾기 막대로 끌어다 놓는 버튼 → 29CM 화면에서 누르면 src/claims29.js를 불러와 실행
@@ -177,7 +187,7 @@ function Claims29Card() {
 
 // ── 🗂 백업 받기 = zip 하나 (2026-10-14 사용자 요청으로 전체 내보내기·엑셀만·보관용·리포트용 4개를 하나로) ──
 //   ① CX보관용자료.xlsx = 사람이 보는 한글 칸 엑셀 (구글시트·AI용, 고객 이름 없음) — 대시보드를 안 쓰게 돼도 예전 자료를 보게
-//   ② 복구용_원본.xlsx = DB 표 그대로 (대시보드를 다시 살릴 때)
+//   ② 복구용_원본/표.csv = DB 표 그대로 (대시보드를 다시 살릴 때, 2026-11-30 엑셀 → CSV)
 //   ③ VOC사진/월/V번호_상품_사유/1.jpg (사진은 한 벌, 순서 = voc_cases.photos 순서) · 매뉴얼첨부/
 //   주문은 원본 대신 월·판매처·상품별 요약 (6월까지 = order_monthly, 7월부터 = order_items를 CS 데일리와 같은 방식으로 셈)
 //   반기 VOC 리포트도 이 zip의 VOC 시트를 기간으로 걸러서 씀 (리포트용 버튼은 뺌)
@@ -194,7 +204,9 @@ const ARCHIVE_README = `CX 대시보드 백업
    · CS데일리 : 보고일마다 판매처별 숫자 (데이터 날짜 = 보고일 전날, 월요일은 금~일).
    · 주문요약 : 월·브랜드·판매처·상품별 주문(상품 수)·출고전 취소.
    · 반품교환 · 회의록 · 회의논의사항
-2) 복구용_원본_날짜.xlsx  ← 대시보드를 다시 살릴 때 쓰는 DB 원본 (칸 이름이 영어예요. 평소엔 안 봐도 돼요)
+2) 복구용_원본/  ← 대시보드를 다시 살릴 때 쓰는 DB 원본 (칸 이름이 영어예요. 평소엔 안 봐도 돼요)
+   표마다 CSV 파일 하나 (파일 이름 = 시트이름_DB표이름.csv). 열어 보려면 구글시트로 여세요(엑셀은 한글이 깨질 수 있어요).
+   다시 넣을 때 = Supabase → Table Editor → 같은 이름의 표 → Insert → Import data from CSV.
 3) VOC사진/월/V번호_상품_사유/  ← VOC 사진 (VOC 시트의 VOC번호와 같아요)
 
 복구용 원본에는 고객 이름이 들어 있어요. 회사 드라이브(또는 NAS) 비공개 폴더에만 보관하세요.
@@ -329,17 +341,19 @@ function BackupCard() {
     await loadCodes();
   };
 
-  // 백업 zip 하나 = 보관용 엑셀(사람용) + 복구용 원본 엑셀 + VOC별 사진 폴더 + 매뉴얼 첨부 + 읽어주세요
+  // 백업 zip 하나 = 보관용 엑셀(사람용) + 복구용 원본 CSV(표마다) + VOC별 사진 폴더 + 매뉴얼 첨부 + 읽어주세요
   const runBackup = async () => {
     try {
-      const { wb: raw, counts, data } = await buildBackupWorkbook(setBusy);
+      const { counts, data } = await fetchBackupTables(setBusy);
       const vocs = data.voc_cases || cases || [];
       const { wb: arch } = await buildArchiveWorkbook(vocs, productById, setBusy);
       setBusy('엑셀 파일 만드는 중...');
       const zip = new JSZip();
       zip.file('읽어주세요.txt', ARCHIVE_README.replace(/\n/g, '\r\n'));
       zip.file(`CX보관용자료_${today()}.xlsx`, XLSX.write(arch, { bookType: 'xlsx', type: 'array' }));
-      zip.file(`복구용_원본_${today()}.xlsx`, XLSX.write(raw, { bookType: 'xlsx', type: 'array' }));
+      setBusy('복구용 원본 만드는 중...');
+      const rawFolder = zip.folder('복구용_원본');
+      BACKUP_TABLES.forEach(([table, sheet]) => { if (data[table] && data[table].length) rawFolder.file(`${sheet}_${table}.csv`, rowsToCsv(data[table])); });
       const ext = (path) => (String(path).match(/\.([a-z0-9]{2,5})$/i) || [, 'jpg'])[1].toLowerCase();
       const photos = vocs.flatMap(c => (c.photos || []).map((path, i) => ({ path, name: `${vocPhotoFolder(c, productById)}/${i + 1}.${ext(path)}` })));
       const failedPhotos = await addStorageFiles(zip, 'VOC사진', PHOTO_BUCKET, photos, setBusy, 'VOC 사진');
@@ -358,7 +372,7 @@ function BackupCard() {
       {busy && <div className="hint" style={{ marginBottom: 10, color: 'var(--accent)', fontWeight: 600 }}>⏳ {busy} (창을 닫지 마세요)</div>}
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <button className="btn btn-primary" onClick={runBackup} disabled={!!busy}>🗂 백업 받기 (zip)</button>
-        <span className="hint">zip 하나에 <b>사람이 보는 엑셀</b>(한글 칸 · VOC·리뷰·게시판·CS 데일리·주문 요약·반품교환·회의록, 구글시트·AI에 바로) + <b>복구용 원본 엑셀</b> + <b>VOC별 사진 폴더</b>가 들어 있어요. 반기 VOC 리포트도 이 엑셀의 VOC 시트를 기간으로 걸러 쓰면 돼요. 사진이 많으면 몇 분 걸려요. <b>고객 이름이 들어 있어서 회사 드라이브 비공개 폴더에만</b> 보관하세요 (GitHub·메신저 X).</span>
+        <span className="hint">zip 하나에 <b>사람이 보는 엑셀</b>(한글 칸 · VOC·리뷰·게시판·CS 데일리·주문 요약·반품교환·회의록, 구글시트·AI에 바로) + <b>복구용 원본</b>(DB 표마다 CSV) + <b>VOC별 사진 폴더</b>가 들어 있어요. 반기 VOC 리포트도 이 엑셀의 VOC 시트를 기간으로 걸러 쓰면 돼요. 사진이 많으면 몇 분 걸려요. <b>고객 이름이 들어 있어서 회사 드라이브 비공개 폴더에만</b> 보관하세요 (GitHub·메신저 X).</span>
       </div>
     </div>
   );
