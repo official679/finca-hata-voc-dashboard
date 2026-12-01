@@ -84,8 +84,12 @@ const reviewVocKey = (r) => `[리뷰 ★${r.rating}] ${r.content || ''}`;
 // 리뷰 상품명 → 상품 마스터 (VOC 대분류·중분류용). 똑같은 이름 먼저, 없으면 말머리·옵션을 뺀 핵심 단어로 찾기
 function findReviewProductId(name, brand, products) {
   if (!products || !products.length || !name) return null;
-  const exact = productMatcher(products)(name);
+  const match = productMatcher(products);
+  const exact = match(name);
   if (exact) return exact;
+  // 끝에 크기만 붙은 판매처 이름 (예: 29CM '아이보리 팔각 럭키 플레이트 25cm' = 마스터 '아이보리 팔각 럭키 플레이트', 2026-12-02)
+  const noSize = String(name).replace(/\s*\d+(?:\.\d+)?\s*(cm|mm|ml)\s*$/i, '');
+  if (noSize !== String(name)) { const m = match(noSize); if (m) return m; }
   // 옵션(' / FREE')·브랜드 머리말('HaTA ')만 다른 같은 상품 (예: 무신사 'Halter Neck Bikini Set_Sky Blue / FREE' = 'HaTA Halter Neck Bikini Set_Sky Blue')
   const bare = (n) => normProductName(String(n || '').split(' / ')[0].replace(/^\s*(HaTA|FINCA|핀카|하타)\s+/i, '')).replace(/size\w+$/, '');
   const b = bare(name);
