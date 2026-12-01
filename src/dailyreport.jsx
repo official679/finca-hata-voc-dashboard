@@ -47,8 +47,10 @@ function DailyReportPanel({ date: startDate, onClose }) {
   const rowsOf = (brand) => (daily || []).filter(r => r.report_date === date && r.brand === brand);
   // 처리 구분 '해당 없음'으로 이미 끝낸 VOC(VOC로 볼 일이 아니라고 판단한 건)만 리포트에서 뺌 (2026-10-28 사용자 요청)
   //   '해당 없음'이어도 접수·확인중이면 보여 줌 (반품·교환 없이 재고 검수하는 건 등, 2026-10-29: 4건 중 2건만 보였음)
-  const vocOf = (brand) => cases.filter(c => c.brand === brand && c.received_date >= from && c.received_date <= to &&
-    !(c.handling === '해당 없음' && !['접수', '확인중'].includes(c.status || '접수')))
+  const dayVoc = (brand) => cases.filter(c => c.brand === brand && c.received_date >= from && c.received_date <= to &&
+    !(c.handling === '해당 없음' && !['접수', '확인중'].includes(c.status || '접수')));
+  const hiddenOf = (brand) => dayVoc(brand).filter(c => isHiddenInReport(c, productById)).length;
+  const vocOf = (brand) => dayVoc(brand).filter(c => !isHiddenInReport(c, productById))
     .sort((a, b) => (a.received_date || '').localeCompare(b.received_date || ''));
   const photoPaths = brands.flatMap(b => vocOf(b).map(c => (c.photos || [])[0]).filter(Boolean));
   const photos = useReportPhotos(photoPaths);
@@ -124,7 +126,7 @@ function DailyReportPanel({ date: startDate, onClose }) {
               <div><div className="dr-title">{titleBrand} CS 데일리 리포트</div>
                 <div className="dr-sub">{date.replace(/-/g, '.')} ({WEEKDAY[d.getDay()]}) · 전일 접수 기준 · 데이터 {dataLabel(date)}</div></div>
             </div>
-            {brands.map(b => <DailyReportBrand key={b} brand={b} rows={rowsOf(b)} vocs={vocOf(b)} photos={photos} productById={productById}
+            {brands.map(b => <DailyReportBrand key={b} brand={b} rows={rowsOf(b)} vocs={vocOf(b)} hidden={hiddenOf(b)} photos={photos} productById={productById}
               extra={extra} from={from} to={to} week0={week0} />)}
           </div>
         </div>
@@ -202,7 +204,14 @@ function reportInsights(brand, extra, vocs, from, to, week0, productById) {
     ht: { count: htRows.length, bots: htAll.length - htRows.length, types: htTypes, picks: htPicks } };
 }
 
-function DailyReportBrand({ brand, rows, vocs, photos, productById, extra, from, to, week0 }) {
+// 리포트 VOC 표·액션에서 잠시 빼는 상품 (숫자는 그대로). 끝나면 이 줄을 비우기 [] (2026-12-02 사용자: 럭키 플레이트 리콜 회수 VOC가 쏟아져서)
+const HIDE_IN_REPORT = [{ match: /럭키\s*플레이트/, label: '럭키 플레이트 리콜' }];
+function isHiddenInReport(c, productById) {
+  const nm = `${caseProductName(c, productById) || ''} ${c.product_name || ''}`;
+  return HIDE_IN_REPORT.some(h => h.match.test(nm));
+}
+
+function DailyReportBrand({ brand, rows, vocs, hidden, photos, productById, extra, from, to, week0 }) {
   const color = BRAND_COLOR[brand];
   const plat = rows.filter(r => r.platform !== BRAND_TOTAL);
   const s = sumRows(rows);
@@ -307,7 +316,8 @@ function DailyReportBrand({ brand, rows, vocs, photos, productById, extra, from,
         </>
       )}
 
-      <div className="dr-voc-title">{brand} VOC <span>{vocs.length}건</span></div>
+      <div className="dr-voc-title">{brand} VOC <span>{vocs.length}건</span>
+        {hidden > 0 && <span style={{ fontWeight: 400, fontSize: 12, marginLeft: 8 }}>(+ {HIDE_IN_REPORT.map(h => h.label).join('·')} {hidden}건은 따로 관리)</span>}</div>
       {!vocs.length ? <div className="dr-empty">접수된 VOC 없음</div> : (
         <table className="dr-table dr-voc">
           <thead><tr><th>NO.</th><th>상품명</th><th>고객 인입 / VOC 내용</th><th>처리 방법</th><th>이미지</th></tr></thead>
