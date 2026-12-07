@@ -309,10 +309,11 @@ async function loadNetOrders(brand, fromYm, toYm) {
     fetchAll(() => db.from('order_items').select('platform,order_date,status,claim_status,order_no,item_no,product_name').eq('brand', brand)
       .gte('order_date', `${fromYm}-01`).lte('order_date', toISODate(new Date(Number(toYm.slice(0, 4)), Number(toYm.slice(5)), 0))).order('id')),
   ]);
-  const byMonth = {}, byProduct = {}, lines = [];   // lines = 검색·판매처로 거를 때 판매 수를 다시 셀 원본 (월·판매처·상품명·수)
-  const add = (ym, name, n, platform) => {
+  // lines = 고른 기간·검색·판매처로 판매 수를 다시 셀 원본 (월·주문일·판매처·상품명·수). 6월까지 요약은 주문일이 없음(day = null → 달 전체)
+  const byMonth = {}, byProduct = {}, lines = [];
+  const add = (ym, name, n, platform, day = null) => {
     byMonth[ym] = (byMonth[ym] || 0) + n; const k = normProductName(name); if (k) byProduct[k] = (byProduct[k] || 0) + n;
-    if (n) lines.push({ ym, platform, name: name || '', n });
+    if (n) lines.push({ ym, day, platform, name: name || '', n });
   };
   // 6월까지 = 요약(판매처 파일), 7월부터 = 오클릭·사방넷. 오클릭에 섞인 6월 예약주문은 요약에 이미 들어 있어 제외
   monthly.forEach(r => { if (r.ym <= ORDER_SUMMARY_UNTIL) add(r.ym, r.product_name, Math.max(0, r.lines - r.cancels), r.platform); });
@@ -324,15 +325,15 @@ async function loadNetOrders(brand, fromYm, toYm) {
     const k = r.item_no ? `${r.platform}|${r.order_no}|${r.item_no}` : null;
     if (k && (seen.has(k) || cancelled.has(k))) return;
     if (k) seen.add(k);
-    add(r.order_date.slice(0, 7), r.product_name, 1, r.platform);
+    add(r.order_date.slice(0, 7), r.product_name, 1, r.platform, r.order_date.slice(0, 10));
   });
   return { byMonth, byProduct, lines };
 }
 
 function ReturnsPage() {
-  // 브랜드·기간·검색 = 분석 메뉴 위 공용 조건 줄 (2026-12-07). 기간은 월 단위로 셈. 반품·교환은 2026년 1월부터 다 들어 있음
+  // 브랜드·기간·검색 = 분석 메뉴 위 공용 조건 줄 (2026-12-07). 고른 기간 그대로: 판매 = 주문일, 반품·교환 = 접수일. 반품·교환은 2026년 1월부터 다 들어 있음
   const af = useAnalysisFilter();
-  const { brand, fromYm: from, toYm: to, q } = af;
+  const { brand, fromYm: from, toYm: to, q } = af;   // from·to = 불러올 달 (YYYY-MM), 실제 거르기는 af.from·af.to (날짜)
   const [rows, setRows] = useState(null);
   const [orders, setOrders] = useState(null);
   const [listPage, setListPage] = useState(1);
@@ -352,8 +353,9 @@ function ReturnsPage() {
     return () => { alive = false; };
   }, [brand, from, to]);
 
-  useEffect(() => { setListPage(1); setOpenId(null); }, [brand, from, to, platform, faultOnly, q]);
-  const monthOf = (r) => (r.order_date || r.claim_date || '').slice(0, 7);
+  useEffect(() => { setListPage(1); setOpenId(null); }, [brand, af.from, af.to, platform, faultOnly, q]);
+  const monthOf = (r) => (r.order_date || r.claim_date || '').slice(0, 7);   // 주문월 = 판매 상품 맞추기용 (6월까지는 요약이라 못 맞춤)
+  const claimMonthOf = (r) => afRetDay(r).slice(0, 7);   // 월별 표 = 접수월
 
   // 7월부터 반품 = 판매처 상품명, 주문 = 오클릭 이름(색상·사이즈별) → 같은 판매처·주문번호의 주문 상품명을 받아 실제 판매 상품으로 묶음
   const [orderNames, setOrderNames] = useState(null);   // { '판매처|주문번호': [오클릭 상품명...] }
@@ -361,7 +363,7 @@ function ReturnsPage() {
     if (!rows) return;
     let alive = true;
     setOrderNames(null);
-    const nos = [...new Set(rows.filter(r => { const m = monthOf(r); return r.order_no && m > ORDER_SUMMARY_UNTIL && m >= from && m <= to; }).map(r => r.order_no))];
+    const nos = [...new Set(rows.filter(r => r.order_no && monthOf(r) > ORDER_SUMMARY_UNTIL && afRetInRange(r, af)).map(r => r.order_no))];
     (async () => {
       const map = {};
       for (let i = 0; i < nos.length; i += 200) {
@@ -371,19 +373,21 @@ function ReturnsPage() {
       if (alive) setOrderNames(map);
     })().catch(() => { if (alive) setOrderNames({}); });
     return () => { alive = false; };
-  }, [rows, from, to]);
+  }, [rows, af.from, af.to]);
   const months = [];
   for (let d = parseDate(`${from}-01`); toISODate(d).slice(0, 7) <= to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) months.push(toISODate(d).slice(0, 7));
 
-  const inPeriod = (rows || []).filter(r => { const m = monthOf(r); return m && m >= from && m <= to; });
+  const inPeriod = (rows || []).filter(r => afRetInRange(r, af));
   const platforms = [...new Set(inPeriod.map(r => r.platform))].sort();
   const view = inPeriod.filter(r => (!platform || r.platform === platform) && (!faultOnly || r.is_fault) && afReturnsQ(r, q));
   const ret = view.filter(r => r.kind === '반품').length, exc = view.filter(r => r.kind === '교환').length;
   const fault = view.filter(r => r.is_fault).length;
   // 판매 수(분모): 검색어·판매처를 고르면 그 조건에 맞는 판매 상품만 다시 셈 (과실만 보기는 분모 그대로 = 과실률)
   const narrowed = !!(platform || q.trim());
-  const soldByMonth = {};
+  const soldByMonth = {}, soldByProduct = {};   // 상품별 판매 수 = 고른 기간만 (판매처·검색은 안 거름)
   if (orders) (orders.lines || []).forEach(o => {
+    if (!afSoldInRange(o, af)) return;
+    const pk = normProductName(o.name); if (pk) soldByProduct[pk] = (soldByProduct[pk] || 0) + o.n;
     if (platform && o.platform !== platform) return;
     if (q.trim() && !matchQuery(q, o.name)) return;
     soldByMonth[o.ym] = (soldByMonth[o.ym] || 0) + o.n;
@@ -413,7 +417,7 @@ function ReturnsPage() {
     p.key = k;
   });
   const allProducts = [...prodMap.values()].map(p => {
-    const sold = orders && p.key ? orders.byProduct[p.key] || 0 : 0;
+    const sold = orders && p.key ? soldByProduct[p.key] || 0 : 0;
     return { ...p, n: p.ret + p.exc, sold, rate: sold ? (p.ret + p.exc) / sold : -1 };
   });
   // 표 정렬 (칸 머리 클릭, 같은 칸 다시 누르면 오름·내림 바뀜) · 표 검색 = 상품명·사유
@@ -429,7 +433,7 @@ function ReturnsPage() {
 
   return (
     <>
-      <PageHeader title="반품·교환 분석" desc={`${brand} · ${from.replace('-', '.')} ~ ${to.replace('-', '.')} (월 단위)${q ? ` · '${q}'` : ''} · 반품·교환율 = 반품·교환 ÷ 판매 상품 수(취소 제외) · 조건은 위 줄에서`} />
+      <PageHeader title="반품·교환 분석" desc={`${brand} · ${af.from} ~ ${af.to}${q ? ` · '${q}'` : ''} · 반품·교환율 = 그 기간 접수된 반품·교환 ÷ 그 기간 주문된 판매 상품 수(취소 제외) · 조건은 위 줄에서`} />
       <div className="filters">
         <select className="input" style={{ width: 'auto' }} value={platform} onChange={e => setPlatform(e.target.value)}>
           <option value="">판매처 전체</option>{platforms.map(p => <option key={p}>{p}</option>)}
@@ -472,13 +476,13 @@ function ReturnsPage() {
           </div>
 
           <div className="card" style={{ marginTop: 16, padding: 0 }}>
-            <div className="card-title" style={{ padding: '18px 20px 4px' }}>월별 <small>주문일 기준 (주문일이 없으면 요청일)</small></div>
+            <div className="card-title" style={{ padding: '18px 20px 4px' }}>월별 <small>판매 = 주문월, 반품·교환 = 접수월 · 고른 기간 안의 날짜만</small></div>
             <div className="table-wrap">
               <table className="table report-table">
                 <thead><tr><th>월</th><th className="num">판매 상품 수</th><th className="num">반품</th><th className="num">교환</th><th className="num">반품·교환율</th><th className="num">과실</th><th className="num">과실률</th></tr></thead>
                 <tbody>
                   {months.map(m => {
-                    const rs = view.filter(r => monthOf(r) === m);
+                    const rs = view.filter(r => claimMonthOf(r) === m);
                     const o = orders ? soldByMonth[m] || 0 : null;
                     const f = rs.filter(r => r.is_fault).length;
                     return (

@@ -14,11 +14,15 @@ const afBoard = (rows, af, productById) => rows.filter(r => isInquiry(r) && !isS
 const afHtDay = (r) => toISODate(new Date(r.written_at));
 const afHappytalk = (rows, af, productById) => rows.filter(r => r.brand === af.brand && r.written_at && afHtDay(r) >= af.from && afHtDay(r) <= af.to &&
   matchQuery(af.q, afPidName(r, productById), r.product_name, r.order_no, r.content, r.answer, r.hint));
-// 반품·판매는 월 단위 (주문일 월, 없으면 요청일 월) = 반품·교환 탭과 같은 규칙
-const afRetMonth = (r) => (r.order_date || r.claim_date || '').slice(0, 7);
+// 고른 기간 그대로 (2026-12-07 사용자): 판매 = 주문일, 반품·교환 = 접수일(CS 데일리와 같음, 없으면 주문일) = 반품·교환 탭과 같은 규칙
+//   예전엔 둘 다 주문월 단위라 '지난 7일'을 골라도 두 달치가 나왔음
+const afRetDay = (r) => String(r.claim_date || r.order_date || '').slice(0, 10);
+const afRetInRange = (r, af) => { const d = afRetDay(r); return !!d && d >= af.from && d <= af.to; };
+// 6월까지 판매 요약은 주문일이 없어 달 전체로 셈
+const afSoldInRange = (o, af) => (o.day ? o.day >= af.from && o.day <= af.to : o.ym >= af.fromYm && o.ym <= af.toYm);
 const afReturnsQ = (r, q) => matchQuery(q, r.product_name, r.option_text, r.reason_raw, r.reason_detail);
-const afReturns = (rows, af) => rows.filter(r => { const m = afRetMonth(r); return m && m >= af.fromYm && m <= af.toYm && afReturnsQ(r, af.q); });
-const afSoldLines = (net, af) => (net.lines || []).filter(o => o.ym >= af.fromYm && o.ym <= af.toYm && matchQuery(af.q, o.name));
+const afReturns = (rows, af) => rows.filter(r => afRetInRange(r, af) && afReturnsQ(r, af.q));
+const afSoldLines = (net, af) => (net.lines || []).filter(o => afSoldInRange(o, af) && matchQuery(af.q, o.name));
 const loadReturnItems = (brand) => cachedLoad(`ret|${brand}`, () => fetchAll(() => db.from('return_items').select('*').eq('brand', brand).order('id')));
 const loadNetOrdersCached = (brand, fromYm, toYm) => cachedLoad(`net|${brand}|${fromYm}|${toYm}`, () => loadNetOrders(brand, fromYm, toYm));
 // 리뷰 목록(#/review-list)으로 넘길 때 그 화면의 기간 키로 (가장 가까운 것)
@@ -28,6 +32,8 @@ const afToReviewPeriod = (af) => {
   return String(Math.max(1, (now.getFullYear() - y) * 12 + (now.getMonth() + 1 - m) + 1));
 };
 const afMonthAligned = (af) => af.from.endsWith('-01') && (af.to === today() || af.to === toISODate(new Date(Number(af.toYm.slice(0, 4)), Number(af.toYm.slice(5)), 0)));
+// 6월까지 판매(요약)는 날짜가 없어 달 전체로 셈 → 그 달을 일부만 고르면 알려 줌
+const afSoldMonthOnly = (af) => af.fromYm <= ORDER_SUMMARY_UNTIL && !afMonthAligned(af);
 
 function useAnalysisData(af) {
   const { brand, from, to, fromYm, toYm } = af;
@@ -61,7 +67,7 @@ function downloadAnalysisXlsx(af, s) {
   };
   const day = (v) => (v ? String(v).slice(0, 10) : '');
   const sheets = [
-    ['판매', s.soldLines.map(o => ({ 월: o.ym, 판매처: o.platform, 상품명: o.name, 판매수: o.n })), '판매수'],
+    ['판매', s.soldLines.map(o => ({ 월: o.ym, 주문일: o.day || '(달 전체)', 판매처: o.platform, 상품명: o.name, 판매수: o.n })), '판매수'],
     ['반품교환', s.ret.map(r => ({ 주문일: r.order_date || '', 요청일: r.claim_date || '', 판매처: r.platform, 주문번호: r.order_no || '', 상품명: r.product_name || '', 옵션: r.option_text || '', 구분: r.kind, 사유묶음: r.reason_group || '', 판매처사유: r.reason_raw || '', 상세사유: r.reason_detail || '', 과실: r.is_fault ? 'O' : '', 대분류: r.category || '' }))],
     ['VOC', s.voc.map(c => ({ 접수일: c.received_date, 플랫폼: c.platform || '', 주문번호: c.order_no || '', 상품명: caseProductName(c, s.productById), VOC구분: c.voc_type || '', 과실: isFault(c.voc_type) ? 'O' : '', 사유: c.reason_category || '', 상세사유: c.reason_detail || '', 진행: c.status || '', 처리기록: c.note || '' }))],
     ['리뷰', s.reviews.map(r => ({ 작성일: day(r.written_at), 플랫폼: r.platform || '', 상품명: afPidName(r, s.productById), 별점: r.rating ?? '', 부정: s.isNeg(r) ? 'O' : '', 내용: r.content || '' }))],
@@ -72,7 +78,7 @@ function downloadAnalysisXlsx(af, s) {
   sheets.forEach(([name, rows, sumCol]) => add(name, rows, sumCol));
   const summary = [
     ['조건', `${af.brand} · ${af.from} ~ ${af.to}${af.q ? ` · 검색 '${af.q}'` : ''}`],
-    ['반품·판매 기간', `${af.fromYm} ~ ${af.toYm} (월 단위, 주문월 기준)`],
+    ['반품·판매 기준', `판매 = 주문일, 반품·교환 = 접수일 (${af.from} ~ ${af.to})${afSoldMonthOnly(af) ? ' · 6월까지 판매는 달 전체' : ''}`],
     [],
     ['항목', '요약 숫자', '시트 행 수(판매는 판매수 합계)', '확인'],
     ...sheets.map(([name]) => [name, expect[name], counts[name], expect[name] === counts[name] ? 'OK' : '⚠️ 안 맞음']),
@@ -154,7 +160,7 @@ function AnalysisBar({ route, go }) {
           {item('happytalk', '해피톡', n(s.ht.length))}
         </>}
       </div>
-      <div className="af-note">{af.from} ~ {af.to}{!afMonthAligned(af) && ` · 판매·반품은 월 단위로 셈 (${af.fromYm} ~ ${af.toYm}, 주문월 기준)`} · 탭 안의 플랫폼·유형 같은 필터는 요약에 안 들어가요</div>
+      <div className="af-note">{af.from} ~ {af.to} · 판매 = 주문일, 반품·교환 = 접수일{afSoldMonthOnly(af) && ' · 6월까지 판매는 날짜가 없어 달 전체로 셈'} · 탭 안의 플랫폼·유형 같은 필터는 요약에 안 들어가요</div>
     </div>
   );
 }
