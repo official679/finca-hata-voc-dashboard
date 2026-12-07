@@ -276,10 +276,13 @@ async function loadNetOrders(brand, fromYm, toYm) {
     fetchAll(() => db.from('order_items').select('platform,order_date,status,claim_status,order_no,item_no,product_name').eq('brand', brand)
       .gte('order_date', `${fromYm}-01`).lte('order_date', toISODate(new Date(Number(toYm.slice(0, 4)), Number(toYm.slice(5)), 0))).order('id')),
   ]);
-  const byMonth = {}, byProduct = {};
-  const add = (ym, name, n) => { byMonth[ym] = (byMonth[ym] || 0) + n; const k = normProductName(name); if (k) byProduct[k] = (byProduct[k] || 0) + n; };
+  const byMonth = {}, byProduct = {}, lines = [];   // lines = 검색·판매처로 거를 때 판매 수를 다시 셀 원본 (월·판매처·상품명·수)
+  const add = (ym, name, n, platform) => {
+    byMonth[ym] = (byMonth[ym] || 0) + n; const k = normProductName(name); if (k) byProduct[k] = (byProduct[k] || 0) + n;
+    if (n) lines.push({ ym, platform, name: name || '', n });
+  };
   // 6월까지 = 요약(판매처 파일), 7월부터 = 오클릭·사방넷. 오클릭에 섞인 6월 예약주문은 요약에 이미 들어 있어 제외
-  monthly.forEach(r => { if (r.ym <= ORDER_SUMMARY_UNTIL) add(r.ym, r.product_name, Math.max(0, r.lines - r.cancels)); });
+  monthly.forEach(r => { if (r.ym <= ORDER_SUMMARY_UNTIL) add(r.ym, r.product_name, Math.max(0, r.lines - r.cancels), r.platform); });
   const seen = new Set(), cancelled = new Set();
   items.forEach(r => { if (r.status === '취소') cancelled.add(`${r.platform}|${r.order_no}|${r.item_no}`); });
   items.forEach(r => {
@@ -288,18 +291,21 @@ async function loadNetOrders(brand, fromYm, toYm) {
     const k = r.item_no ? `${r.platform}|${r.order_no}|${r.item_no}` : null;
     if (k && (seen.has(k) || cancelled.has(k))) return;
     if (k) seen.add(k);
-    add(r.order_date.slice(0, 7), r.product_name, 1);
+    add(r.order_date.slice(0, 7), r.product_name, 1, r.platform);
   });
-  return { byMonth, byProduct };
+  return { byMonth, byProduct, lines };
 }
 
 function ReturnsPage() {
   const [brand, setBrand] = useState('핀카');
   const [rows, setRows] = useState(null);
   const [orders, setOrders] = useState(null);
-  const [from, setFrom] = useState('2026-01');
-  // 반품·교환 파일은 지금 상반기만 (7월 이후는 일부 판매처만 섞여 있음) → 기본 1~6월
-  const [to, setTo] = useState('2026-06');
+  // 기본 = 최근 3개월 (이번 달 포함). 반품·교환은 2026년 1월부터 다 들어 있음 (11/13 빈 기간 보충)
+  const [from, setFrom] = useState(() => { const d = new Date(); return toISODate(new Date(d.getFullYear(), d.getMonth() - 2, 1)).slice(0, 7); });
+  const [to, setTo] = useState(() => today().slice(0, 7));
+  const [listPage, setListPage] = useState(1);
+  const [listSize, setListSize] = usePageSize('returns-list');
+  const [openId, setOpenId] = useState(null);
   const [platform, setPlatform] = useState('');
   const [faultOnly, setFaultOnly] = useState(false);
   const [q, setQ] = useState('');
@@ -309,11 +315,13 @@ function ReturnsPage() {
     setRows(null); setOrders(null);
     fetchAll(() => db.from('return_items').select('*').eq('brand', brand).order('id'))
       .then(r => { if (alive) setRows(r); }).catch(() => { if (alive) setRows([]); });
-    loadNetOrders(brand, from, to).then(o => { if (alive) setOrders(o); }).catch(() => { if (alive) setOrders({ byMonth: {}, byProduct: {} }); });
+    loadNetOrders(brand, from, to).then(o => { if (alive) setOrders(o); }).catch(() => { if (alive) setOrders({ byMonth: {}, byProduct: {}, lines: [] }); });
     return () => { alive = false; };
   }, [brand, from, to]);
 
-  const monthOf = (r) => (r.order_date || r.claim_date || '').slice(0, 7);
+  useEffect(() => { setListPage(1); setOpenId(null); }, [brand, from, to, platform, faultOnly, q]);
+
+  const monthOf = (r) =>(r.order_date || r.claim_date || '').slice(0, 7);
   const months = [];
   for (let d = parseDate(`${from}-01`); toISODate(d).slice(0, 7) <= to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) months.push(toISODate(d).slice(0, 7));
   const monthOpts = [];
@@ -324,7 +332,18 @@ function ReturnsPage() {
   const view = inPeriod.filter(r => (!platform || r.platform === platform) && (!faultOnly || r.is_fault) && matchQuery(q, r.product_name, r.option_text, r.reason_raw, r.reason_detail));
   const ret = view.filter(r => r.kind === '반품').length, exc = view.filter(r => r.kind === '교환').length;
   const fault = view.filter(r => r.is_fault).length;
-  const totalOrders = orders ? months.reduce((a, m) => a + (orders.byMonth[m] || 0), 0) : null;
+  // 판매 수(분모): 검색어·판매처를 고르면 그 조건에 맞는 판매 상품만 다시 셈 (과실만 보기는 분모 그대로 = 과실률)
+  const narrowed = !!(platform || q.trim());
+  const soldByMonth = {};
+  if (orders) (orders.lines || []).forEach(o => {
+    if (platform && o.platform !== platform) return;
+    if (q.trim() && !matchQuery(q, o.name)) return;
+    soldByMonth[o.ym] = (soldByMonth[o.ym] || 0) + o.n;
+  });
+  const totalOrders = orders ? months.reduce((a, m) => a + (soldByMonth[m] || 0), 0) : null;
+  const listRows = [...view].sort((a, b) => String(b.claim_date || b.order_date || '').localeCompare(String(a.claim_date || a.order_date || '')) || b.id - a.id);
+  const listPages = Math.max(1, Math.ceil(listRows.length / listSize));
+  const listCur = Math.min(listPage, listPages);
   const ratio = (n, d) => (d ? `${(n / d * 100).toFixed(1)}%` : '-');
 
   // 상품별
@@ -358,15 +377,17 @@ function ReturnsPage() {
       </div>
 
       {!rows ? <div className="empty">불러오는 중...</div> : !inPeriod.length ? (
-        <div className="empty">이 기간에 반품·교환 데이터가 없어요. (지금은 2026년 1~6월만 들어 있어요)</div>
+        <div className="empty">이 기간에 반품·교환 데이터가 없어요. (2026년 1월부터 들어 있어요)</div>
       ) : (
         <>
           <div className="grid grid-kpi">
             <div className="kpi"><div className="kpi-label">반품</div><div className="kpi-value">{ret.toLocaleString()}</div><div className="kpi-sub">건 (상품 기준)</div></div>
             <div className="kpi"><div className="kpi-label">교환</div><div className="kpi-value">{exc.toLocaleString()}</div><div className="kpi-sub">건</div></div>
             <div className="kpi"><div className="kpi-label">과실 (불량·파손·오배송·누락)</div><div className="kpi-value">{fault.toLocaleString()}</div><div className="kpi-sub">반품·교환 중 {ratio(fault, ret + exc)}</div></div>
-            <div className="kpi"><div className="kpi-label">반품·교환율</div><div className="kpi-value">{platform || faultOnly || q ? '-' : ratio(ret + exc, totalOrders)}</div>
-              <div className="kpi-sub">{platform || faultOnly || q ? '필터를 풀면 보여요' : totalOrders === null ? '판매 수 불러오는 중...' : `판매 ${totalOrders.toLocaleString()}개 기준`}</div></div>
+            <div className="kpi"><div className="kpi-label">{faultOnly ? '과실률' : '반품·교환율'}</div><div className="kpi-value">{ratio(ret + exc, totalOrders)}</div>
+              <div className="kpi-sub">{totalOrders === null ? '판매 수 불러오는 중...'
+                : !totalOrders ? (q.trim() ? '판매 상품명에 없는 검색어(사유 등)라 계산 못 해요' : '이 조건의 판매 수가 없어요')
+                : `판매 ${totalOrders.toLocaleString()}개 기준${narrowed ? ' (검색·판매처에 맞는 상품만)' : ''}`}</div></div>
           </div>
 
           <div className="grid grid-2w" style={{ marginTop: 16 }}>
@@ -395,7 +416,7 @@ function ReturnsPage() {
                 <tbody>
                   {months.map(m => {
                     const rs = view.filter(r => monthOf(r) === m);
-                    const o = orders ? orders.byMonth[m] || 0 : null;
+                    const o = orders ? soldByMonth[m] || 0 : null;
                     const f = rs.filter(r => r.is_fault).length;
                     return (
                       <tr key={m}>
@@ -403,9 +424,9 @@ function ReturnsPage() {
                         <td className="num">{o === null ? '...' : o ? o.toLocaleString() : '-'}</td>
                         <td className="num">{rs.filter(r => r.kind === '반품').length.toLocaleString()}</td>
                         <td className="num">{rs.filter(r => r.kind === '교환').length.toLocaleString()}</td>
-                        <td className="num">{platform || faultOnly || q ? '-' : ratio(rs.length, o)}</td>
+                        <td className="num">{faultOnly ? '-' : ratio(rs.length, o)}</td>
                         <td className="num">{f.toLocaleString()}</td>
-                        <td className="num">{platform || faultOnly || q ? '-' : ratio(f, o)}</td>
+                        <td className="num">{ratio(f, o)}</td>
                       </tr>
                     );
                   })}
@@ -439,6 +460,32 @@ function ReturnsPage() {
                 </tbody>
               </table>
             </div>
+          </div>
+
+          <div className="card" style={{ marginTop: 16, padding: 0 }}>
+            <div className="card-title" style={{ padding: '18px 20px 4px' }}>반품·교환 목록 <small>{listRows.length.toLocaleString()}건 · 최근 접수 순 · 줄을 누르면 고객이 쓴 사유 전체</small></div>
+            <div className="table-wrap">
+              <table className="table">
+                <thead><tr><th>접수일</th><th>판매처</th><th>구분</th><th>상품</th><th>사유</th><th>고객 상세 사유</th><th>상태</th></tr></thead>
+                <tbody>
+                  {listRows.slice((listCur - 1) * listSize, listCur * listSize).map(r => {
+                    const open = openId === r.id;
+                    return (
+                      <tr key={r.id} onClick={() => setOpenId(open ? null : r.id)} style={{ cursor: 'pointer' }}>
+                        <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(r.claim_date || r.order_date)}</td>
+                        <td>{r.platform}</td>
+                        <td>{r.kind}</td>
+                        <td><div className={open ? '' : 'clamp-2'} title={r.product_name}>{r.product_name || '(상품 확인 불가)'}{r.option_text ? <small className="muted"> · {r.option_text}</small> : null}</div></td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{r.is_fault ? <b style={{ color: 'var(--danger)' }}>{r.reason_group}</b> : r.reason_group}<div className="muted" style={{ fontSize: 12 }}>{r.reason_raw}</div></td>
+                        <td><div className={open ? '' : 'clamp-2'}>{r.reason_detail || <span className="muted">-</span>}</div></td>
+                        <td className="muted" style={{ whiteSpace: 'nowrap' }}>{r.claim_status || '-'}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div style={{ padding: '0 16px 16px' }}><Pager page={listCur} pages={listPages} onChange={setListPage} size={listSize} onSize={setListSize} /></div>
           </div>
         </>
       )}
