@@ -405,7 +405,8 @@ function ReturnsPage() {
     // 6월까지 = 판매처 상품명 그대로(주문 요약도 판매처 이름) · 7월부터 = 같은 주문의 실제 판매 상품(오클릭 이름)
     const sold = monthOf(r) > ORDER_SUMMARY_UNTIL ? pickSoldName(r, orderNames && orderNames[`${r.platform}|${r.order_no}`]) : null;
     if (monthOf(r) > ORDER_SUMMARY_UNTIL && orderNames && !sold) unmatched++;
-    const name = sold ? cleanSoldName(sold) : r.product_name || '(상품 확인 불가)';
+    // 세트의 '패키지박스' 구성품으로 맞으면 = 세트 전체 판매 수 → 이름은 판매처 상품명 + (세트 전체)
+    const name = sold ? (/패키지박스/.test(sold) ? `${r.product_name} (세트 전체)` : cleanSoldName(sold)) : r.product_name || '(상품 확인 불가)';
     const k = normProductName(sold || r.product_name) || '(상품 확인 불가)';
     if (!prodMap.has(k)) prodMap.set(k, { name, listing: sold ? r.product_name : '', category: r.category, ret: 0, exc: 0, fault: 0, reasons: {}, matched: !!sold || monthOf(r) <= ORDER_SUMMARY_UNTIL });
     const p = prodMap.get(k);
