@@ -15,7 +15,7 @@ Claude용 핵심 메모(매 메시지마다 읽힘 → **짧게 유지**). 사�
 ## 인수인계
 - GitHub·Netlify·Supabase = 회사 공용 계정(official@1inahundred.com), 대시보드·데이터는 회사 소유. 결정은 이 파일·decisions.md·README·업무 매뉴얼에 남김(Claude 대화는 안 넘어감).
 - VOC 리포트 스킬 = `skills/finca-voc-report.skill`. 분석 코드 zip은 고객 인용·판매 숫자 포함 → **공개 저장소 금지**(사용자 PC `문서\업무자료\04 VOC 리포트`).
-- 백업 = 데이터 업로드 > 📦 '🗂 백업 받기 (zip)' 월 1회 → 회사 드라이브 비공개 폴더(30일 지나면 '오늘 할 일' 알림).
+- 백업 = **자동**: 작업 스케줄러 'CX 대시보드 자동 백업' 매주 수 12:40 → `tools/auto-backup` → `G:\내 드라이브\CX대시보드 백업` zip(최근 6개), 기록 `문서\자동정리\백업기록.txt`. 실패하면 30일 뒤 '오늘 할 일' 알림. 보관용 엑셀은 📦 '🗂 백업 받기' 버튼(리포트 때).
 
 ## 구성
 - https://finca-hata-cx.netlify.app ← GitHub `official679/finca-hata-voc-dashboard` main 푸시 = Netlify 자동 배포.

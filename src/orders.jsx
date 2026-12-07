@@ -385,7 +385,7 @@ function BackupCard() {
 
   return (
     <div className="card" style={{ marginTop: 16 }}>
-      <div className="card-title">📦 백업 받기 <small>한 달에 한 번 · 마지막 백업 {last ? fmtDate(last) : '없음'}</small></div>
+      <div className="card-title">📦 백업 받기 <small>매주 수요일 12:40 진아님 PC가 자동 백업(DB 원본+사진 → 구글 내 드라이브 'CX대시보드 백업') · 마지막 백업 {last ? fmtDate(last) : '없음'} · 이 버튼은 보관용 엑셀이 필요할 때만</small></div>
       {busy && <div className="hint" style={{ marginBottom: 10, color: 'var(--accent)', fontWeight: 600 }}>⏳ {busy} (창을 닫지 마세요)</div>}
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <button className="btn btn-primary" onClick={runBackup} disabled={!!busy}>🗂 백업 받기 (zip)</button>
