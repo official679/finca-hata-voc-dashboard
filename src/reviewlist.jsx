@@ -47,7 +47,7 @@ function ReviewListPage() {
   const [from, to] = reviewPeriodStart(period);
   const rows = useMemo(() => {
     const t = q.trim().toLowerCase();
-    const list = (reviews || []).filter(r => r.brand === brand && r.written_at && toISODate(new Date(r.written_at)) >= from && toISODate(new Date(r.written_at)) <= to &&
+    const list = (reviews || []).filter(r => r.brand === brand && r.written_at && kstDay(r.written_at) >= from && kstDay(r.written_at) <= to &&
       (!platform || r.platform === platform) &&
       (!stars || (stars === 'neg' ? isNegReview(r, negMax) : stars === 'pos' ? r.rating !== null && !isNegReview(r, negMax) : r.rating === Number(stars))) &&
       (!check || (check === '미확인' ? !r.check_status : r.check_status === check)) &&
@@ -139,7 +139,7 @@ function ReviewListPage() {
                 const needVoc = r.check_status === '부정' || r.check_status === '체크필요';
                 return (
                   <tr key={r.id} className={isNegReview(r, negMax) ? 'review-neg' : ''}>
-                    <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(r.written_at.slice(0, 10))}</td>
+                    <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(kstDay(r.written_at))}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>{r.platform}</td>
                     <td style={{ minWidth: 180, maxWidth: 260 }}>{nameOf(r)}</td>
                     <td style={{ whiteSpace: 'nowrap' }}><span className="stars">{'★'.repeat(r.rating || 0)}<span className="muted">{'★'.repeat(5 - (r.rating || 0))}</span></span><span className="stars-num">{r.rating ?? '-'}점</span></td>

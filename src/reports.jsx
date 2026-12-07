@@ -1,7 +1,7 @@
 // 보고서: 주간 리뷰(한 달 안의 주차별) · 월간 리뷰(월별 비교)
 
 const REPORT_TABS = [{ key: 'weekly', label: '📅 주간 리뷰' }, { key: 'monthly', label: '📆 월간 리뷰' }];
-const inRange = (d, from, to) => !!d && d.slice(0, 10) >= from && d.slice(0, 10) <= to;
+const inRange = (d, from, to) => !!d && kstDay(d) >= from && kstDay(d) <= to;   // 리뷰·게시판 시각 → 한국 날짜
 const ratioOf = (a, n) => (n ? a / n : null);
 const monthRange = (ym) => { const w = monthWeeks(ym); return [w[0].from, w[w.length - 1].to]; };
 const prevMonthOf = (ym) => toISODate(new Date(Number(ym.slice(0, 4)), Number(ym.slice(5)) - 2, 1)).slice(0, 7);

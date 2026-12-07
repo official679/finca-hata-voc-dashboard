@@ -209,7 +209,6 @@ function Claims29Card() {
 //   주문은 원본 대신 월·판매처·상품별 요약 (6월까지 = order_monthly, 7월부터 = order_items를 CS 데일리와 같은 방식으로 셈)
 //   반기 VOC 리포트도 이 zip의 VOC 시트를 기간으로 걸러서 씀 (리포트용 버튼은 뺌)
 const safeName = (s, max = 40) => String(s || '').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
-const kstDate = (s) => (s ? toISODate(new Date(s)) : '');
 const vocPhotoFolder = (c, productById) => `${String(c.received_date || '').slice(0, 7) || '날짜없음'}/V${c.id}_${safeName(caseProductName(c, productById), 40)}_${safeName(c.reason_category || c.voc_type || '사유없음', 20)}`;
 const ARCHIVE_README = `CX 대시보드 백업
 
@@ -276,13 +275,13 @@ async function buildArchiveWorkbook(cases, productById, setBusy) {
 
   setBusy('리뷰 받는 중...');
   const reviews = await fetchAll(() => db.from('review_items').select('brand,platform,product_name,option_text,rating,content,written_at,check_status,voc_case_id').order('id'));
-  addSheet('리뷰', reviews.map(r => ({ '작성일': kstDate(r.written_at), '브랜드': r.brand, '판매처': r.platform || '', '상품명': r.product_name || '', '옵션': r.option_text || '',
+  addSheet('리뷰', reviews.map(r => ({ '작성일': kstDay(r.written_at), '브랜드': r.brand, '판매처': r.platform || '', '상품명': r.product_name || '', '옵션': r.option_text || '',
     '별점': r.rating ?? '', '체크': r.check_status || '', '내용': r.content || '', 'VOC번호': r.voc_case_id || '' })).sort((a, b) => byDate(a['작성일'], b['작성일'])));
 
   setBusy('게시판 받는 중...');
   const boards = await fetchAll(() => db.from('board_items').select('brand,platform,product_name,option_text,title,content,written_at,inquiry_type').order('id'));
   addSheet('게시판', boards.filter(r => r.inquiry_type !== ANSWER_TYPE && !isStaffAnswer(r.content)).map(r => ({
-    '작성일': kstDate(r.written_at), '브랜드': r.brand, '판매처': r.platform || '', '상품명': r.product_name || '', '옵션': r.option_text || '',
+    '작성일': kstDay(r.written_at), '브랜드': r.brand, '판매처': r.platform || '', '상품명': r.product_name || '', '옵션': r.option_text || '',
     '문의 유형': r.inquiry_type || '', '상품문의 세부': r.inquiry_type === '상품문의' ? productQSubtype(`${r.title || ''} ${r.content || ''}`) : '',
     '제목': r.title || '', '내용': r.content || '' })).sort((a, b) => byDate(a['작성일'], b['작성일'])));
 

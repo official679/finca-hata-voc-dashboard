@@ -66,7 +66,7 @@ const pastVocNote = (created) => { const n = created.filter(c => c.status === '�
 function reviewToVocRow(r, note = REVIEW_VOC_NOTE) {
   const theme = reviewThemes(r.content, true).find(t => THEME_TO_VOC_TYPE[t]);
   return {
-    received_date: (r.written_at || '').slice(0, 10) || today(),
+    received_date: kstDay(r.written_at) || today(),
     brand: r.brand,
     platform: REVIEW_PLATFORM_TO_VOC[r.platform] || r.platform,
     order_no: r.order_no || null,
@@ -197,8 +197,8 @@ function ReviewAnalysisPage() {
   const platforms = [...new Set(reviews.map(r => r.platform))].sort();
 
   // 월별 추이 (최근 12개월)
-  const months = [...new Set(enriched.map(r => r.written_at.slice(0, 7)))].sort().slice(-12);
-  const monthly = months.map(m => { const rows = enriched.filter(r => r.written_at.startsWith(m)); return { m, total: rows.length, neg: rows.filter(r => r.neg).length }; });
+  const months = [...new Set(enriched.map(r => kstDay(r.written_at).slice(0, 7)))].sort().slice(-12);
+  const monthly = months.map(m => { const rows = enriched.filter(r => kstDay(r.written_at).startsWith(m)); return { m, total: rows.length, neg: rows.filter(r => r.neg).length }; });
   const monthMax = Math.max(1, ...monthly.map(x => x.total));
 
   // 상품별

@@ -5,13 +5,13 @@ const BRAND_FILTER = [{ key: '핀카', label: '핀카' }, { key: '하타', label
 
 // ---------- 분석 공용 조건으로 거르기 (요약 줄과 각 탭이 같은 함수 → 숫자가 같게) ----------
 const afPidName = (r, productById) => (r.product_id && productById.get(r.product_id)?.product_name) || r.product_name || '';
-const afDay = (r) => (r.written_at || '').slice(0, 10);
+const afDay = (r) => kstDay(r.written_at);
 const afVocQ = (c, q, productById) => matchQuery(q, caseProductName(c, productById), c.reason_category, c.reason_detail, c.voc_type);
 const afVoc = (cases, af, productById) => cases.filter(c => c.brand === af.brand && c.received_date >= af.from && c.received_date <= af.to && afVocQ(c, af.q, productById));
 const afReviews = (rows, af, productById) => rows.filter(r => r.brand === af.brand && r.written_at && afDay(r) >= af.from && afDay(r) <= af.to && matchQuery(af.q, afPidName(r, productById), r.content));
 const afBoard = (rows, af, productById) => rows.filter(r => isInquiry(r) && !isStaffAnswer(r.content) && r.brand === af.brand && r.written_at && afDay(r) >= af.from && afDay(r) <= af.to &&
   matchQuery(af.q, afPidName(r, productById), r.product_name, r.title, r.content));
-const afHtDay = (r) => toISODate(new Date(r.written_at));
+const afHtDay = afDay;
 const afHappytalk = (rows, af, productById) => rows.filter(r => r.brand === af.brand && r.written_at && afHtDay(r) >= af.from && afHtDay(r) <= af.to &&
   matchQuery(af.q, afPidName(r, productById), r.product_name, r.order_no, r.content, r.answer, r.hint));
 // 고른 기간 그대로 (2026-12-07 사용자): 판매 = 주문일, 반품·교환 = 접수일(CS 데일리와 같음, 없으면 주문일) = 반품·교환 탭과 같은 규칙
@@ -70,8 +70,8 @@ function downloadAnalysisXlsx(af, s) {
     ['판매', s.soldLines.map(o => ({ 월: o.ym, 주문일: o.day || '(달 전체)', 판매처: o.platform, 상품명: o.name, 판매수: o.n })), '판매수'],
     ['반품교환', s.ret.map(r => ({ 주문일: r.order_date || '', 요청일: r.claim_date || '', 판매처: r.platform, 주문번호: r.order_no || '', 상품명: r.product_name || '', 옵션: r.option_text || '', 구분: r.kind, 사유묶음: r.reason_group || '', 판매처사유: r.reason_raw || '', 상세사유: r.reason_detail || '', 과실: r.is_fault ? 'O' : '', 대분류: r.category || '' }))],
     ['VOC', s.voc.map(c => ({ 접수일: c.received_date, 플랫폼: c.platform || '', 주문번호: c.order_no || '', 상품명: caseProductName(c, s.productById), VOC구분: c.voc_type || '', 과실: isFault(c.voc_type) ? 'O' : '', 사유: c.reason_category || '', 상세사유: c.reason_detail || '', 진행: c.status || '', 처리기록: c.note || '' }))],
-    ['리뷰', s.reviews.map(r => ({ 작성일: day(r.written_at), 플랫폼: r.platform || '', 상품명: afPidName(r, s.productById), 별점: r.rating ?? '', 부정: s.isNeg(r) ? 'O' : '', 내용: r.content || '' }))],
-    ['게시판', s.board.map(r => ({ 작성일: day(r.written_at), 플랫폼: r.platform || '', 유형: r.inquiry_type || '', 상품명: afPidName(r, s.productById), 옵션: r.option_text || '', 제목: r.title || '', 내용: r.content || '' }))],
+    ['리뷰', s.reviews.map(r => ({ 작성일: kstDay(r.written_at), 플랫폼: r.platform || '', 상품명: afPidName(r, s.productById), 별점: r.rating ?? '', 부정: s.isNeg(r) ? 'O' : '', 내용: r.content || '' }))],
+    ['게시판', s.board.map(r => ({ 작성일: kstDay(r.written_at), 플랫폼: r.platform || '', 유형: r.inquiry_type || '', 상품명: afPidName(r, s.productById), 옵션: r.option_text || '', 제목: r.title || '', 내용: r.content || '' }))],
     ['해피톡', s.ht.map(r => ({ 상담일: afHtDay(r), 주문번호: r.order_no || '', 유형: r.ht_type || '기타', 상품명: afPidName(r, s.productById), 고객: r.content || '', 안내: r.answer || '', 개선힌트: r.hint || '' }))],
   ];
   const expect = { 판매: s.sold, 반품교환: s.ret.length, VOC: s.voc.length, 리뷰: s.reviews.length, 게시판: s.board.length, 해피톡: s.ht.length };

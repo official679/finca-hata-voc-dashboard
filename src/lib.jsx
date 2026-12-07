@@ -98,6 +98,8 @@ const monthsAgo = (n) => { const d = new Date(); return toISODate(new Date(d.get
 const pad = (n) => String(n).padStart(2, '0');
 const toISODate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const today = () => toISODate(new Date());
+// DB 시각(written_at 등)은 UTC로 옴 → 날짜는 꼭 이 함수로 한국 날짜로 바꾸기 (.slice(0, 10) 쓰면 0~9시 글이 하루 앞으로, 2026-12-07)
+const kstDay = (ts) => (ts ? toISODate(new Date(ts)) : '');
 
 // 팝업 바깥(회색 배경)을 눌렀을 때만 닫기: 팝업 안에서 글자를 드래그하다 바깥에서 놓으면 닫히던 문제 방지 (2026-10-06)
 const overlayClose = (onClose) => ({

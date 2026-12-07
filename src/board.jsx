@@ -173,8 +173,8 @@ function BoardAnalysisPage() {
   const ranking = restockRanking(scoped, productById).slice(0, 15);
   const platforms = [...new Set(rows.map(r => r.platform))].sort();
 
-  const months = [...new Set(scoped.map(r => r.written_at.slice(0, 7)))].sort().slice(-12);
-  const monthly = months.map(m => { const rs = scoped.filter(r => r.written_at.startsWith(m)); return { m, total: rs.length, restock: rs.filter(r => r.inquiry_type === '재입고').length }; });
+  const months = [...new Set(scoped.map(r => kstDay(r.written_at).slice(0, 7)))].sort().slice(-12);
+  const monthly = months.map(m => { const rs = scoped.filter(r => kstDay(r.written_at).startsWith(m)); return { m, total: rs.length, restock: rs.filter(r => r.inquiry_type === '재입고').length }; });
   const monthMax = Math.max(1, ...monthly.map(x => x.total));
 
   const nameOf = (r) => { const full = (r.product_id && productById.get(r.product_id)?.product_name) || r.product_name; return full ? coreName(full) : '(상품 미지정)'; };
@@ -301,7 +301,7 @@ function BoardAnalysisPage() {
             <div className="review-head">
               <Select value={r.inquiry_type || '기타'} onChange={t => setInquiryType(r.id, t)} options={BOARD_TYPE_NAMES} />
               <span className="chip">{r.platform}</span>
-              <span className="muted">{fmtDate((r.written_at || '').slice(0, 10))}</span>
+              <span className="muted">{fmtDate(kstDay(r.written_at))}</span>
               {editingId === r.id ? (
                 <span style={{ display: 'flex', gap: 6, alignItems: 'center', flex: 1, minWidth: 260 }}>
                   <input className="input" autoFocus list={`board-products-${r.brand}`} defaultValue={r.product_name || ''} placeholder="상품명 (목록에서 고르거나 직접 쓰기)" style={{ flex: 1 }}
