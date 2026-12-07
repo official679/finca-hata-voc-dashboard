@@ -306,6 +306,8 @@ function ReturnsPage() {
   const [listPage, setListPage] = useState(1);
   const [listSize, setListSize] = usePageSize('returns-list');
   const [openId, setOpenId] = useState(null);
+  const [prodSort, setProdSort] = useState({ key: 'n', asc: false });
+  const [prodQ, setProdQ] = useState('');
   const [platform, setPlatform] = useState('');
   const [faultOnly, setFaultOnly] = useState(false);
   const [q, setQ] = useState('');
@@ -320,7 +322,6 @@ function ReturnsPage() {
   }, [brand, from, to]);
 
   useEffect(() => { setListPage(1); setOpenId(null); }, [brand, from, to, platform, faultOnly, q]);
-
   const monthOf = (r) =>(r.order_date || r.claim_date || '').slice(0, 7);
   const months = [];
   for (let d = parseDate(`${from}-01`); toISODate(d).slice(0, 7) <= to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) months.push(toISODate(d).slice(0, 7));
@@ -355,9 +356,23 @@ function ReturnsPage() {
     if (r.kind === '반품') p.ret++; else p.exc++;
     if (r.is_fault) p.fault++;
     p.reasons[r.reason_group] = (p.reasons[r.reason_group] || 0) + 1;
+    p.raw = (p.raw || '') + ' ' + (r.reason_raw || '') + ' ' + (r.reason_detail || '');
     p.key = k;
   });
-  const products = [...prodMap.values()].sort((a, b) => (b.ret + b.exc) - (a.ret + a.exc)).slice(0, 30);
+  const allProducts = [...prodMap.values()].map(p => {
+    const sold = orders && p.key ? orders.byProduct[p.key] || 0 : 0;
+    return { ...p, n: p.ret + p.exc, sold, rate: sold ? (p.ret + p.exc) / sold : -1 };
+  });
+  // 표 정렬 (칸 머리 클릭, 같은 칸 다시 누르면 오름·내림 바뀜) · 표 검색 = 상품명·사유
+  const SORT_VAL = { n: p => p.n, sold: p => p.sold, ret: p => p.ret, exc: p => p.exc, rate: p => p.rate, fault: p => p.fault };
+  const prodFound = allProducts.filter(p => matchQuery(prodQ, p.name, p.category, Object.keys(p.reasons), p.raw));
+  const products = prodFound.sort((a, b) => ((SORT_VAL[prodSort.key](b) - SORT_VAL[prodSort.key](a)) * (prodSort.asc ? -1 : 1)) || b.n - a.n).slice(0, 30);
+  const sortTh = (key, label) => (
+    <th className="num" style={{ cursor: 'pointer', whiteSpace: 'nowrap' }} title="눌러서 정렬"
+      onClick={() => setProdSort(s => ({ key, asc: s.key === key ? !s.asc : false }))}>
+      {label}{prodSort.key === key ? (prodSort.asc ? ' ▲' : ' ▼') : <span className="muted"> ↕</span>}
+    </th>
+  );
 
   return (
     <>
@@ -436,13 +451,17 @@ function ReturnsPage() {
           </div>
 
           <div className="card" style={{ marginTop: 16, padding: 0 }}>
-            <div className="card-title" style={{ padding: '18px 20px 4px' }}>반품·교환 많은 상품 <small>상위 30개 · 율 = 이 상품 반품·교환 ÷ 판매 수 · 상품명이 바뀐 적 있으면 판매 수가 적게 잡혀 율이 높게 나올 수 있어요</small></div>
+            <div className="card-title" style={{ padding: '18px 20px 4px', display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span>반품·교환 많은 상품 <small>{prodQ.trim() ? `찾은 ${prodFound.length}개 중 ` : ''}상위 30개 · 율 = 이 상품 반품·교환 ÷ 판매 수 · 칸 머리를 누르면 정렬</small></span>
+              <input className="input" style={{ maxWidth: 220, marginLeft: 'auto' }} value={prodQ} onChange={e => setProdQ(e.target.value)} placeholder="표에서 상품명·사유 찾기" />
+            </div>
             <div className="table-wrap">
               <table className="table">
-                <thead><tr><th>상품</th><th>대분류</th><th className="num">판매</th><th className="num">반품</th><th className="num">교환</th><th className="num">율</th><th className="num">과실</th><th>주요 사유</th></tr></thead>
+                <thead><tr><th>상품</th><th>대분류</th>{sortTh('sold', '판매')}{sortTh('ret', '반품')}{sortTh('exc', '교환')}{sortTh('rate', '율')}{sortTh('fault', '과실')}<th>주요 사유</th></tr></thead>
                 <tbody>
+                  {!products.length && <tr><td colSpan={8} className="muted">찾는 상품이 없어요.</td></tr>}
                   {products.map(p => {
-                    const sold = orders && p.key ? orders.byProduct[p.key] || 0 : 0;
+                    const sold = p.sold;
                     const top = Object.entries(p.reasons).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([g, n]) => `${g} ${n}`).join(' · ');
                     return (
                       <tr key={p.key || p.name}>
