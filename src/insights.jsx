@@ -249,7 +249,7 @@ function ReportPage({ go }) {
         </div>
       </div>
 
-      <p className="hint" style={{ marginTop: 12 }}>주문 수·반품교환율·리뷰·상담 지표는 <a href="#/monthly"><b>보고 · 회의 → 보고서</b></a>에서 볼 수 있어요.</p>
+      <p className="hint" style={{ marginTop: 12 }}>주문 수·반품교환율·리뷰·상담 지표는 <a href="#/monthly"><b>분석 → 보고서</b></a>에서 볼 수 있어요.</p>
     </>
   );
 }
