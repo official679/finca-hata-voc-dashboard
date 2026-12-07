@@ -3,7 +3,8 @@
 const REPORT_TABS = [{ key: 'weekly', label: '📅 주간 리뷰' }, { key: 'monthly', label: '📆 월간 리뷰' }];
 const inRange = (d, from, to) => !!d && kstDay(d) >= from && kstDay(d) <= to;   // 리뷰·게시판 시각 → 한국 날짜
 const ratioOf = (a, n) => (n ? a / n : null);
-const monthRange = (ym) => { const w = monthWeeks(ym); return [w[0].from, w[w.length - 1].to]; };
+// 한 달 = 데이터 날짜 1일~말일 (2026-12-07 사용자, daily.jsx dataMonthOf · calMonthWeeks)
+const monthRowsOf = (daily, brand, ym) => daily.filter(r => r.brand === brand && dataMonthOf(r.report_date) === ym);
 const prevMonthOf = (ym) => toISODate(new Date(Number(ym.slice(0, 4)), Number(ym.slice(5)) - 2, 1)).slice(0, 7);
 
 // 막대(주문건) + 꺾은선(반품·교환율) 그래프
@@ -65,7 +66,7 @@ function ReportsPage() {
   const [tab, setTab] = useState(() => { try { return localStorage.getItem('reportTab') === 'monthly' ? 'monthly' : 'weekly'; } catch { return 'weekly'; } });
   const [brand, setBrand] = useState('핀카');
   useEffect(() => { try { localStorage.setItem('reportTab', tab); } catch {} }, [tab]);
-  const months = useMemo(() => daily ? [...new Set(daily.map(r => weekOf(r.report_date)?.ym).filter(Boolean))].sort() : [], [daily]);
+  const months = useMemo(() => daily ? [...new Set(daily.map(r => dataMonthOf(r.report_date)))].sort() : [], [daily]);
   const [ymSel, setYm] = useState('');
 
   if (!daily || !reviews || !board) return <div className="loading-screen">보고서 불러오는 중...</div>;
@@ -93,7 +94,7 @@ const RECENT = 'recent';
 // range·title을 주면 그 기간 (최근 5주 화면) · 월 메모는 달 화면에서만
 function MonthDetails({ reviews, board, brand, ym, range, title }) {
   const { cases, productById } = useApp();
-  const [from, to] = range || monthRange(ym);
+  const [from, to] = range || calMonthRange(ym);
   const rv = complaintTop(reviews, brand, from, to);
   // 리뷰 수 많은 상품 (상품 마스터 이름 우선, 사이즈·옵션 괄호는 합침)
   const byProduct = (rows) => countBy(rows, r => { const n = (r.product_id && productById.get(r.product_id)?.product_name) || r.product_name; return n ? coreName(n) : null; })
@@ -198,25 +199,24 @@ function RecentWeeksReview({ daily, reviews, board, brand, ym, controls }) {
         </div>
       </div>
 
-      <MonthDetails reviews={reviews} board={board} brand={brand} ym={ym} range={[weeks[0].from, weeks[4].to]} title="최근 5주" />
+      <MonthDetails reviews={reviews} board={board} brand={brand} ym={ym} range={[toISODate(addDays(parseDate(weeks[0].from), -1)), toISODate(addDays(parseDate(weeks[4].to), -1))]} title="최근 5주" />
     </>
   );
 }
 
 // ---------- 주간 리뷰: 한 달 안의 주차별 ----------
 function WeeklyReview({ daily, reviews, board, brand, ym, controls }) {
-  const weeks = monthWeeks(ym).map(w => ({ ...w, short: w.label.split(' ')[1] }));
-  const [from, to] = monthRange(ym);
-  const [pf, pt] = monthRange(prevMonthOf(ym));
-  const rows = daily.filter(r => r.brand === brand && periodDate(r.report_date) >= from && periodDate(r.report_date) <= to);
+  // 1일~말일을 월~일로 자름 → 주차 합 = 달 합계 · 1~2일짜리 첫·마지막 주에 데이터가 없으면 뺌 (월요일 보고 금~일이 앞 달로 간 경우 등)
+  const weeks = calMonthWeeks(ym).filter(w => w.days > 2 || daily.some(w.match));
+  const rows = monthRowsOf(daily, brand, ym);
   const s = sumRows(rows);
-  const p = sumRows(daily.filter(r => r.brand === brand && periodDate(r.report_date) >= pf && periodDate(r.report_date) <= pt));
-  const weekSums = weeks.map(w => ({ w, s: sumRows(rows.filter(r => periodDate(r.report_date) >= w.from && periodDate(r.report_date) <= w.to)) }));   // 표와 같이 그달 주차 전부 (데이터 없는 주는 빈칸)
+  const p = sumRows(monthRowsOf(daily, brand, prevMonthOf(ym)));
+  const weekSums = weeks.map(w => ({ w, s: sumRows(rows.filter(w.match)) }));   // 표와 같이 그달 주차 전부 (데이터 없는 주는 빈칸)
   const [y, mo] = ym.split('-');
 
   return (
     <>
-      <PageHeader title={`${brand} · ${y}년 ${Number(mo)}월 주간 리뷰`} desc={`데이터 ${weeks[0].range.split('~')[0]} ~ ${weeks[weeks.length - 1].range.split('~')[1]} · 한 주 = 월~일 (전일 데이터 기준)`}>{controls}</PageHeader>
+      <PageHeader title={`${brand} · ${y}년 ${Number(mo)}월 주간 리뷰`} desc={`데이터 ${weeks[0].range.split('~')[0]} ~ ${weeks[weeks.length - 1].range.split('~')[1]} · 한 달 = 1일~말일 · 한 주 = 월~일 (첫·마지막 주는 그달 날짜만, 전일 데이터 기준)`}>{controls}</PageHeader>
 
       <div className="grid grid-kpi">
         <Kpi label="주문건" value={s.orders.toLocaleString()} sub={<Delta cur={s.orders} prev={p.orders} higherIsGood count />} />
@@ -232,7 +232,7 @@ function WeeklyReview({ daily, reviews, board, brand, ym, controls }) {
         <div className="report-side">
           <ComboChart title={`${brand} 주간 주문건 · 반품교환율`} color={BRAND_COLOR[brand]}
             items={weekSums.map(x => ({ label: `${Number(mo)}월 ${x.w.short}`, bar: x.s.orders, line: ratioOf(returnsExchanges(x.s), x.s.orders) }))} />
-          <ChannelTable brand={brand} rows={rows.filter(r => r.platform !== BRAND_TOTAL)} period={`${Number(mo)}월 합계 (1~${weeks.length}주차)`} />
+          <ChannelTable brand={brand} rows={rows.filter(r => r.platform !== BRAND_TOTAL)} period={`${Number(mo)}월 합계 (1일~말일)`} />
         </div>
       </div>
 
@@ -245,17 +245,15 @@ function WeeklyReview({ daily, reviews, board, brand, ym, controls }) {
 function MonthlyReview({ daily, reviews, board, brand, ym, months, controls }) {
   // 선택한 달까지 최근 6개월
   const shown = months.filter(m => m <= ym).slice(-6);
-  const periods = shown.map(m => { const [a, b] = monthRange(m); return { from: a, to: b, short: `${Number(m.slice(5))}월`, range: `${fmtMD(addDays(parseDate(a), -1))}~${fmtMD(addDays(parseDate(b), -1))}`, ym: m }; });
-  const [from] = monthRange(shown[0]);
-  const [, to] = monthRange(ym);
-  const rows = daily.filter(r => r.brand === brand && periodDate(r.report_date) >= from && periodDate(r.report_date) <= to);
-  const sums = periods.map(p => ({ p, s: sumRows(rows.filter(r => periodDate(r.report_date) >= p.from && periodDate(r.report_date) <= p.to)) }));
+  const periods = shown.map(m => { const [a, b] = calMonthRange(m); return { from: a, to: b, short: `${Number(m.slice(5))}월`, range: `${fmtMD(parseDate(a))}~${fmtMD(parseDate(b))}`, ym: m, match: (r) => dataMonthOf(r.report_date) === m }; });
+  const rows = daily.filter(r => r.brand === brand && shown.includes(dataMonthOf(r.report_date)));
+  const sums = periods.map(p => ({ p, s: sumRows(rows.filter(p.match)) }));
   const platforms = [...new Set(rows.filter(r => r.platform !== BRAND_TOTAL).map(r => r.platform))];
   const [y, mo] = ym.split('-');
 
   return (
     <>
-      <PageHeader title={`${brand} · 월간 리뷰 (${shown.map(m => `${Number(m.slice(5))}월`).join(' · ')})`} desc="월별로 나란히 비교 · 한 주 = 월~일 (전일 데이터 기준) · 각 달 = 그달 1~5주차 합계">{controls}</PageHeader>
+      <PageHeader title={`${brand} · 월간 리뷰 (${shown.map(m => `${Number(m.slice(5))}월`).join(' · ')})`} desc="월별로 나란히 비교 · 한 달 = 1일~말일 (전일 데이터 기준)">{controls}</PageHeader>
 
       <div className="section-title">월별 주문 · 반품교환 · 과실 · 리뷰 현황 <small className="muted">빨간 칸 = 가장 높았던 달</small></div>
       <div className="report-split">
@@ -273,7 +271,7 @@ function MonthlyReview({ daily, reviews, board, brand, ym, months, controls }) {
                 {platforms.map(pl => (
                   <tr key={pl}>
                     <td>{pl}</td>
-                    {periods.map(p => { const s = sumRows(rows.filter(r => r.platform === pl && periodDate(r.report_date) >= p.from && periodDate(r.report_date) <= p.to)); return <td key={p.ym} className="num">{s.orders ? <>{s.orders.toLocaleString()}<div className="th-sub">{pct(returnsExchanges(s), s.orders)}</div></> : '-'}</td>; })}
+                    {periods.map(p => { const s = sumRows(rows.filter(r => r.platform === pl && p.match(r))); return <td key={p.ym} className="num">{s.orders ? <>{s.orders.toLocaleString()}<div className="th-sub">{pct(returnsExchanges(s), s.orders)}</div></> : '-'}</td>; })}
                   </tr>
                 ))}
               </tbody>

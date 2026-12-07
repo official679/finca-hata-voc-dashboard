@@ -113,6 +113,35 @@ function periodDate(reportDate) {
   if (!_periodCache.has(reportDate)) _periodCache.set(reportDate, toISODate(addDays(parseDate(dataRangeOf(reportDate)[0]), 1)));
   return _periodCache.get(reportDate);
 }
+// 한 달 = 데이터 날짜 1일~말일 (2026-12-07 사용자 결정, 예전 = 그달 1~5주차). 보고일 기준 아님
+//   보고 하나가 두 달에 걸치면(월요일 = 금~일, 연휴) 데이터 날이 많은 달로 · 같으면 앞 달. 예: 10/30(금)~11/1(일) → 10월
+const _dataMonthCache = new Map();
+function dataMonthOf(reportDate) {
+  if (!_dataMonthCache.has(reportDate)) {
+    const [a, b] = dataRangeOf(reportDate);
+    const cnt = {};
+    for (let d = parseDate(a); toISODate(d) <= b; d = addDays(d, 1)) { const m = toISODate(d).slice(0, 7); cnt[m] = (cnt[m] || 0) + 1; }
+    _dataMonthCache.set(reportDate, Object.keys(cnt).sort((x, y) => cnt[y] - cnt[x] || (x < y ? -1 : 1))[0]);
+  }
+  return _dataMonthCache.get(reportDate);
+}
+// 그달 1일~말일 (실제 날짜: 리뷰·게시판·VOC용)
+const calMonthRange = (ym) => { const [y, m] = ym.split('-').map(Number); return [`${ym}-01`, toISODate(new Date(y, m, 0))]; };
+// 그달 주차 = 1일~말일을 월~일로 자름 (첫·마지막 주는 짧을 수 있음) → 주차 합 = 달 합계
+//   from/to = 주간 집계 날짜(periodDate) 범위, match = 그 주 + 그달 데이터인 CS 데일리 줄
+function calMonthWeeks(ym) {
+  const [first, last] = calMonthRange(ym);
+  const m = Number(ym.slice(5));
+  let s = parseDate(first); while (s.getDay() !== 1) s = addDays(s, -1);
+  const weeks = [];
+  for (let i = 1; toISODate(s) <= last; s = addDays(s, 7), i++) {
+    const a = toISODate(s) < first ? first : toISODate(s), e = toISODate(addDays(s, 6)), b = e > last ? last : e;
+    const from = toISODate(addDays(s, 1)), to = toISODate(addDays(s, 7));
+    weeks.push({ label: `${m}월 ${i}주차`, short: `${i}주차`, from, to, range: `${fmtMD(parseDate(a))}~${fmtMD(parseDate(b))}`, days: Math.round((parseDate(b) - parseDate(a)) / 86400000) + 1,
+      match: (r) => dataMonthOf(r.report_date) === ym && periodDate(r.report_date) >= from && periodDate(r.report_date) <= to });
+  }
+  return weeks;
+}
 const isReportDay = (d) => d.getDay() !== 0 && d.getDay() !== 6 && !(typeof KR_HOLIDAYS !== 'undefined' && KR_HOLIDAYS[toISODate(d)]);
 function dataRangeOf(reportDate) {
   const d = parseDate(reportDate);
@@ -438,7 +467,7 @@ const BRAND_COLOR = { '핀카': '#1F6A8A', '하타': '#E8792F' };
 
 // 기간(주차 또는 월)별 지표 표. periods: [{ from, to, short, range }]
 function BrandWeekTable({ brand, rows, weeks, totalLabel = '합계·평균', worstLabel = '가장 높은 주' }) {
-  const cols = weeks.map(w => sumRows(rows.filter(r => periodDate(r.report_date) >= w.from && periodDate(r.report_date) <= w.to)));
+  const cols = weeks.map(w => sumRows(rows.filter(w.match || (r => periodDate(r.report_date) >= w.from && periodDate(r.report_date) <= w.to))));
   const month = sumRows(rows);
   const hasPhone = month.call_in + month.call_out > 0;
   return (

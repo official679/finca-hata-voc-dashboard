@@ -29,7 +29,7 @@ function KpiPage() {
   const [draft, setDraft] = useState({});
 
   if (!daily) return <div className="loading-screen">KPI 불러오는 중...</div>;
-  const months = [...new Set(daily.map(r => weekOf(r.report_date)?.ym).filter(Boolean))].sort();
+  const months = [...new Set(daily.map(r => dataMonthOf(r.report_date)))].sort();
   if (!months.length) return <><PageHeader title="KPI" /><div className="card empty">CS 데일리 데이터가 아직 없어요</div></>;
   const ym = ymSel || months[months.length - 1];
 
@@ -42,7 +42,7 @@ function KpiPage() {
   };
 
   // 달마다 CS 데일리 합계 + VOC 접수·완료
-  const rowsOf = (m) => { const [a, b] = monthRange(m); return daily.filter(r => r.brand === brand && periodDate(r.report_date) >= a && periodDate(r.report_date) <= b); };
+  const rowsOf = (m) => monthRowsOf(daily, brand, m);   // 한 달 = 1일~말일 (보고서와 같음)
   const vocOf = (m) => { const cs = cases.filter(c => c.brand === brand && (c.received_date || '').startsWith(m)); return { total: cs.length, done: cs.filter(c => DONE_STATUSES.includes(c.status)).length }; };
   // 미입력 = NaN (0%와 구분), 데이터 없음 = null
   const valueOf = (d, m) => { const s = sumRows(rowsOf(m)); if (s.orders && (d.needs || []).some(f => !s[f])) return NaN; return d.calc(s, vocOf(m)); };
@@ -72,7 +72,7 @@ function KpiPage() {
 
   return (
     <>
-      <PageHeader title={`🎯 ${brand} KPI · ${Number(ym.slice(5))}월`} desc={`목표 달성 ${hit} / ${measured}개 · 한 달 = 그달 1~${monthWeeks(ym).length}주차 (보고서와 같은 기준)`}>
+      <PageHeader title={`🎯 ${brand} KPI · ${Number(ym.slice(5))}월`} desc={`목표 달성 ${hit} / ${measured}개 · 한 달 = 1일~말일 (보고서와 같은 기준)`}>
         <Segmented options={BRAND_ONLY} value={brand} onChange={setBrand} />
         <Select value={ym} onChange={setYm} options={[...months].reverse().map(v => ({ value: v, label: `${v.slice(0, 4)}년 ${Number(v.slice(5))}월` }))} />
         {editing
