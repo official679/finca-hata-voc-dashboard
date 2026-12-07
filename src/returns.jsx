@@ -282,7 +282,11 @@ function pickSoldName(r, names) {
   const want = new Set(soldTokens(`${r.product_name} ${r.option_text || ''}`));
   const scored = uniq.map(n => ({ n, s: soldTokens(n).filter(t => want.has(t) || [...want].some(w => w.length >= 3 && (t.includes(w) || w.includes(t)))).length }))
     .sort((a, b) => b.s - a.s);
-  return scored[0].s > 0 && scored[0].s > scored[1].s ? scored[0].n : null;
+  if (scored[0].s > 0 && scored[0].s > scored[1].s) return scored[0].n;
+  // 세트 상품(매트리스커버+패드, 파자마 셔츠+팬츠 등)은 구성품이 똑같이 맞음 → 구성품이 다 (SET) 줄이면 이름순 첫 구성품으로 (세트 1개 = 구성품 1개씩이라 판매 수가 같음)
+  const tied = scored.filter(x => x.s === scored[0].s).map(x => x.n);
+  if (scored[0].s > 0 && tied.every(n => /^\s*\(SET\)/i.test(n))) return tied.sort()[0];
+  return null;
 }
 const cleanSoldName = (n) => { let s = String(n || ''), prev; do { prev = s; s = s.replace(/^\s*(\(SET\)|단품\))\s*/i, ''); } while (s !== prev); return s; };
 
