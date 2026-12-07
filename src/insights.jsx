@@ -142,7 +142,13 @@ function AnalysisBar({ route, go }) {
         {d && d.error ? <span className="muted">❌ 요약을 불러오지 못했어요: {d.error}</span> : !s ? <span className="muted">요약 불러오는 중...</span> : <>
           {item('returns', '판매', n(s.sold), '개')}
           {item('returns', '반품·교환', n(s.ret.length), `율 ${pctTxt(s.ret.length, s.sold)} · 과실 ${n(s.retFault)}`)}
-          {item('report', 'VOC', n(s.voc.length), `과실 ${n(s.vocFault)}`)}
+          {/* VOC가 어디서 왔는지 (2026-12-07 사용자): 리뷰 = 1~3점 리뷰 자동, 반품 = 반품·교환 파일 과실 자동(사이트접수), 상담 = 그 밖(해피톡·전화 등 직접 등록) */}
+          {(() => {
+            const fromReview = s.voc.filter(c => c.consult_method === '리뷰').length;
+            const fromReturn = s.voc.filter(c => c.consult_method === '사이트접수').length;
+            const other = s.voc.length - fromReview - fromReturn;
+            return item('report', 'VOC', n(s.voc.length), `리뷰 ${n(fromReview)} · 반품 ${n(fromReturn)}${other ? ` · 상담 ${n(other)}` : ''} · 과실 ${n(s.vocFault)}`);
+          })()}
           {item('reviews', '리뷰', n(s.reviews.length), `부정 ${n(s.neg)}`)}
           {item('board', '게시판 문의', n(s.board.length))}
           {item('happytalk', '해피톡', n(s.ht.length))}
