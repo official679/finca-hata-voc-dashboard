@@ -268,6 +268,24 @@ async function faultReturnsToVoc(rows, products) {
 
 const ORDER_SUMMARY_UNTIL = '2026-06';   // 이 달까지 주문은 order_monthly(요약)에만 있음
 
+// 반품 한 줄 → 같은 주문의 오클릭 상품명 중 실제 반품된 상품 고르기 (2026-12-07 사용자 A안: 판매 상품(색상·사이즈)으로 묶기)
+//   주문에 상품이 하나면 그것, 여러 개면 반품 상품명·옵션과 겹치는 단어가 가장 많은 것(동점·0점이면 못 고름 → null)
+const SOLD_STOP = new Set(['단품', 'set', '세트', 'colors', 'sizes', 'size', '코튼', '선물패키지포함', '예약배송', '블랙위크', '홀리데이', '29cm', '단독']);
+function soldTokens(s) {
+  return String(s || '').toLowerCase().replace(/\d+\s*colors?|\d+\s*sizes?/g, ' ').split(/[^0-9a-z가-힣]+/)
+    .filter(t => t.length >= 2 && !SOLD_STOP.has(t) && !/^\d+$/.test(t));
+}
+function pickSoldName(r, names) {
+  if (!names || !names.length) return null;
+  const uniq = [...new Map(names.filter(Boolean).map(n => [normProductName(n), n])).values()];
+  if (uniq.length === 1) return uniq[0];
+  const want = new Set(soldTokens(`${r.product_name} ${r.option_text || ''}`));
+  const scored = uniq.map(n => ({ n, s: soldTokens(n).filter(t => want.has(t) || [...want].some(w => w.length >= 3 && (t.includes(w) || w.includes(t)))).length }))
+    .sort((a, b) => b.s - a.s);
+  return scored[0].s > 0 && scored[0].s > scored[1].s ? scored[0].n : null;
+}
+const cleanSoldName = (n) => { let s = String(n || ''), prev; do { prev = s; s = s.replace(/^\s*(\(SET\)|단품\))\s*/i, ''); } while (s !== prev); return s; };
+
 // 판매된 상품 수 (반품·교환율 분모): 취소 뺀 주문
 //   상반기 = order_monthly (월·상품별 요약), 7월부터 = order_items (오클릭·사방넷, 품목 번호로 묶음)
 async function loadNetOrders(brand, fromYm, toYm) {
@@ -322,7 +340,25 @@ function ReturnsPage() {
   }, [brand, from, to]);
 
   useEffect(() => { setListPage(1); setOpenId(null); }, [brand, from, to, platform, faultOnly, q]);
-  const monthOf = (r) =>(r.order_date || r.claim_date || '').slice(0, 7);
+  const monthOf = (r) => (r.order_date || r.claim_date || '').slice(0, 7);
+
+  // 7월부터 반품 = 판매처 상품명, 주문 = 오클릭 이름(색상·사이즈별) → 같은 판매처·주문번호의 주문 상품명을 받아 실제 판매 상품으로 묶음
+  const [orderNames, setOrderNames] = useState(null);   // { '판매처|주문번호': [오클릭 상품명...] }
+  useEffect(() => {
+    if (!rows) return;
+    let alive = true;
+    setOrderNames(null);
+    const nos = [...new Set(rows.filter(r => { const m = monthOf(r); return r.order_no && m > ORDER_SUMMARY_UNTIL && m >= from && m <= to; }).map(r => r.order_no))];
+    (async () => {
+      const map = {};
+      for (let i = 0; i < nos.length; i += 200) {
+        const part = await fetchAll(() => db.from('order_items').select('platform,order_no,product_name').eq('brand', brand).in('order_no', nos.slice(i, i + 200)).order('id'));
+        part.forEach(o => { const k = `${o.platform}|${o.order_no}`; (map[k] = map[k] || []).push(o.product_name); });
+      }
+      if (alive) setOrderNames(map);
+    })().catch(() => { if (alive) setOrderNames({}); });
+    return () => { alive = false; };
+  }, [rows, from, to]);
   const months = [];
   for (let d = parseDate(`${from}-01`); toISODate(d).slice(0, 7) <= to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) months.push(toISODate(d).slice(0, 7));
   const monthOpts = [];
@@ -349,9 +385,14 @@ function ReturnsPage() {
 
   // 상품별
   const prodMap = new Map();
+  let unmatched = 0;
   view.forEach(r => {
-    const k = normProductName(r.product_name) || '(상품 확인 불가)';
-    if (!prodMap.has(k)) prodMap.set(k, { name: r.product_name || '(상품 확인 불가)', category: r.category, ret: 0, exc: 0, fault: 0, reasons: {} });
+    // 6월까지 = 판매처 상품명 그대로(주문 요약도 판매처 이름) · 7월부터 = 같은 주문의 실제 판매 상품(오클릭 이름)
+    const sold = monthOf(r) > ORDER_SUMMARY_UNTIL ? pickSoldName(r, orderNames && orderNames[`${r.platform}|${r.order_no}`]) : null;
+    if (monthOf(r) > ORDER_SUMMARY_UNTIL && orderNames && !sold) unmatched++;
+    const name = sold ? cleanSoldName(sold) : r.product_name || '(상품 확인 불가)';
+    const k = normProductName(sold || r.product_name) || '(상품 확인 불가)';
+    if (!prodMap.has(k)) prodMap.set(k, { name, listing: sold ? r.product_name : '', category: r.category, ret: 0, exc: 0, fault: 0, reasons: {}, matched: !!sold || monthOf(r) <= ORDER_SUMMARY_UNTIL });
     const p = prodMap.get(k);
     if (r.kind === '반품') p.ret++; else p.exc++;
     if (r.is_fault) p.fault++;
@@ -365,7 +406,7 @@ function ReturnsPage() {
   });
   // 표 정렬 (칸 머리 클릭, 같은 칸 다시 누르면 오름·내림 바뀜) · 표 검색 = 상품명·사유
   const SORT_VAL = { n: p => p.n, sold: p => p.sold, ret: p => p.ret, exc: p => p.exc, rate: p => p.rate, fault: p => p.fault };
-  const prodFound = allProducts.filter(p => matchQuery(prodQ, p.name, p.category, Object.keys(p.reasons), p.raw));
+  const prodFound = allProducts.filter(p => matchQuery(prodQ, p.name, p.listing, p.category, Object.keys(p.reasons), p.raw));
   const products = prodFound.sort((a, b) => ((SORT_VAL[prodSort.key](b) - SORT_VAL[prodSort.key](a)) * (prodSort.asc ? -1 : 1)) || b.n - a.n).slice(0, 30);
   const sortTh = (key, label) => (
     <th className="num" style={{ cursor: 'pointer', whiteSpace: 'nowrap' }} title="눌러서 정렬"
@@ -452,7 +493,8 @@ function ReturnsPage() {
 
           <div className="card" style={{ marginTop: 16, padding: 0 }}>
             <div className="card-title" style={{ padding: '18px 20px 4px', display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-              <span>반품·교환 많은 상품 <small>{prodQ.trim() ? `찾은 ${prodFound.length}개 중 ` : ''}상위 30개 · 율 = 이 상품 반품·교환 ÷ 판매 수 · 칸 머리를 누르면 정렬</small></span>
+              <span>반품·교환 많은 상품 <small>{prodQ.trim() ? `찾은 ${prodFound.length}개 중 ` : ''}상위 30개 · 실제 판매 상품(색상·사이즈)별 · 율 = 이 상품 반품·교환 ÷ 판매 수 · 칸 머리를 누르면 정렬
+                {!orderNames ? ' · 상품 맞추는 중...' : unmatched ? ` · 주문에서 상품을 못 고른 ${unmatched}건은 판매처 상품명으로 따로 (판매 '-')` : ''}</small></span>
               <input className="input" style={{ maxWidth: 220, marginLeft: 'auto' }} value={prodQ} onChange={e => setProdQ(e.target.value)} placeholder="표에서 상품명·사유 찾기" />
             </div>
             <div className="table-wrap">
@@ -465,7 +507,8 @@ function ReturnsPage() {
                     const top = Object.entries(p.reasons).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([g, n]) => `${g} ${n}`).join(' · ');
                     return (
                       <tr key={p.key || p.name}>
-                        <td><div className="clamp-2" title={p.name}>{p.name}</div></td>
+                        <td><div className="clamp-2" title={p.listing ? `판매처 상품명: ${p.listing}` : p.name}>{p.name}</div>
+                          {p.listing ? <div className="muted" style={{ fontSize: 12, maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.listing}</div> : null}</td>
                         <td>{p.category || '-'}</td>
                         <td className="num">{sold ? sold.toLocaleString() : '-'}</td>
                         <td className="num">{p.ret}</td>
