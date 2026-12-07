@@ -279,10 +279,21 @@ function pickSoldName(r, names) {
   if (!names || !names.length) return null;
   const uniq = [...new Map(names.filter(Boolean).map(n => [normProductName(n), n])).values()];
   if (uniq.length === 1) return uniq[0];
+  // 옵션에 구성품 이름이 그대로 있으면 그것 (예: 아임웹 '미니어처 베딩' 옵션 '베개커버: [솔리드]104883  미니어처 딥퍼플 베개')
+  const optNS = String(r.option_text || '').replace(/\s+/g, '').toLowerCase();
+  const inOpt = optNS ? uniq.filter(n => { const c = cleanSoldName(n).replace(/\s+/g, '').toLowerCase(); return c.length >= 4 && optNS.includes(c); }) : [];
+  if (inOpt.length) return inOpt.sort((a, b) => cleanSoldName(b).length - cleanSoldName(a).length)[0];
   const want = new Set(soldTokens(`${r.product_name} ${r.option_text || ''}`));
-  const scored = uniq.map(n => ({ n, s: soldTokens(n).filter(t => want.has(t) || [...want].some(w => w.length >= 3 && (t.includes(w) || w.includes(t)))).length }))
-    .sort((a, b) => b.s - a.s);
-  if (scored[0].s > 0 && scored[0].s > scored[1].s) return scored[0].n;
+  // 점수 = 겹치는 단어 수, 같으면 주문 상품명 단어 중 겹친 비율이 높은 것 (예: '미니어처 딥퍼플 베개' 3/3 > '미니어처 블랙 솔리드 베개' 3/4)
+  // 사이즈(주문 'size M' · 끝의 ' L')가 옵션에 따로 있으면 +1 (예: 옵션 '[디자인]브라운 [사이즈]M' → '… 브라운 size M')
+  const opt = String(r.option_text || '');
+  const sizeOf = (n) => { const m = /size\s*([a-z0-9]+)/i.exec(n) || /\s(XS|S|M|L|XL|XXL)\s*$/i.exec(cleanSoldName(n)); return m ? m[1] : ''; };
+  //   단, 옵션의 색상·디자인 단어도 하나는 맞아야 함 (옵션 '민트크림 L'인데 주문엔 '라이트핑크 size L'만 있으면 잘못 붙지 않게)
+  const optToks = soldTokens(opt);
+  const sizeHit = (n) => { const z = sizeOf(n); const nt = soldTokens(n); return z && optToks.some(t => nt.some(x => x.includes(t) || t.includes(x))) && new RegExp(`(^|[^a-z0-9])${z}([^a-z0-9]|$)`, 'i').test(opt) ? 1 : 0; };
+  const scored = uniq.map(n => { const ts = soldTokens(n); const s = ts.filter(t => want.has(t) || [...want].some(w => w.length >= 3 && (t.includes(w) || w.includes(t)))).length + sizeHit(n); return { n, s, f: ts.length ? s / ts.length : 0 }; })
+    .sort((a, b) => b.s - a.s || b.f - a.f);
+  if (scored[0].s > 0 && (scored[0].s > scored[1].s || scored[0].f > scored[1].f)) return scored[0].n;
   // 세트 상품(매트리스커버+패드, 파자마 셔츠+팬츠 등)은 구성품이 똑같이 맞음 → 구성품이 다 (SET) 줄이면 이름순 첫 구성품으로 (세트 1개 = 구성품 1개씩이라 판매 수가 같음)
   const tied = scored.filter(x => x.s === scored[0].s).map(x => x.n);
   if (scored[0].s > 0 && tied.every(n => /^\s*\(SET\)/i.test(n))) return tied.sort()[0];
