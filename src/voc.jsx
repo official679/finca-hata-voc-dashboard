@@ -215,6 +215,21 @@ function ProcessLog({ log, options, onAdd, onRemove, busy }) {
   );
 }
 
+// 저장 전에 '창을 연 뒤 다른 사람(또는 Claude)이 먼저 고쳤는지' 확인 (2026-12-07 사용자 요청)
+//   VOC 창은 열 때 내용을 통째로 저장해서, 열어 둔 사이 바뀐 상태·기록이 조용히 덮였음 (리콜로 닫은 VOC가 다시 '확인중'이 됨)
+//   voc_cases에 수정 시각 칸이 없어서, 창을 열 때 값과 지금 DB 값을 칸별로 비교 · issue_id·product_id 연결처럼 창에 없는 칸은 비교 안 함
+const VOC_CONFLICT_KEYS = ['received_date', 'brand', 'handler', 'platform', 'order_no', 'orderer', 'receiver', 'product_name', 'voc_type', 'consult_method',
+  'status', 'reason_category', 'reason_detail', 'process_log', 'note', 'action_required', 'handling', 'department', 'completed_at', 'action_done', 'photos'];
+const vocConflictVal = (v) => (v === null || v === undefined || v === '' ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
+// 바뀌었으면 { fresh, keys } (fresh = 지금 DB 행), 아니면 null
+async function findVocConflict(base) {
+  const { data, error } = await db.from('voc_cases').select('*').eq('id', base.id).single();
+  if (error) throw new Error('최신 내용 확인 실패: ' + error.message);
+  const keys = VOC_CONFLICT_KEYS.filter(k => vocConflictVal(base[k]) !== vocConflictVal(data[k]));
+  return keys.length ? { fresh: data, keys } : null;
+}
+const VOC_CONFLICT_LABEL = { status: '진행 상태', process_log: '처리 기록', note: '처리 기록', completed_at: '완료일', handling: '처리 구분', action_required: '후속 조치', action_done: '후속 조치', photos: '사진', voc_type: 'VOC 구분', department: '담당 부서' };
+
 function VocForm({ initial, onSaved, onCancel }) {
   const { products, productById, codeOptions, setCases } = useApp();
   const toast = useToast();
@@ -233,15 +248,30 @@ function VocForm({ initial, onSaved, onCancel }) {
   const [logBusy, setLogBusy] = useState(false);
   // 담당 부서: 기록이 있으면 기록에서, 없으면 예전 값 그대로
   const deptOf = (l) => (l.length ? logDepts(l) : (form.department || ''));
+  // 창을 연 때의 DB 값 (기록을 바로 저장하면 그 결과로 바뀜) → 저장 전에 지금 DB와 비교
+  const baseRef = useRef(initial);
+  // 먼저 고친 게 있으면 저장 멈춤 + 목록을 최신으로 바꿔 둠 → 창을 다시 열면 최신 내용
+  const stopIfChanged = async () => {
+    if (!initial) return false;
+    const c = await findVocConflict(baseRef.current);
+    if (!c) return false;
+    setCases(prev => prev.map(x => x.id === c.fresh.id ? c.fresh : x));
+    const what = [...new Set(c.keys.map(k => VOC_CONFLICT_LABEL[k] || '내용'))].join('·');
+    toast(`⚠️ 이 창을 연 뒤 다른 사람이 먼저 고쳤어요 (${what}). 덮어쓰지 않으려고 저장을 멈췄어요. 창을 닫고 다시 열어서 고쳐 주세요.`, 'err');
+    return true;
+  };
 
   // 이미 있는 VOC = 바로 저장 (사용자 선택: 추가하는 순간 저장), 새 VOC = 'VOC 접수' 때 같이 저장
   const saveLog = async (next) => {
     if (!initial) { setLog(next); return true; }
     setLogBusy(true);
+    try { if (await stopIfChanged()) { setLogBusy(false); return false; } }
+    catch (err) { setLogBusy(false); toast('❌ ' + err.message, 'err'); return false; }
     const patch = { process_log: next, department: deptOf(next) || null, note: logNote(next) || null };
     const { data, error } = await db.from('voc_cases').update(patch).eq('id', initial.id).select().single();
     setLogBusy(false);
     if (error) { toast('❌ 기록 저장 실패: ' + error.message, 'err'); return false; }
+    baseRef.current = data;
     setLog(next);
     setForm(prev => ({ ...prev, department: patch.department || '', note: patch.note || '' }));
     setCases(prev => prev.map(c => c.id === data.id ? data : c));
@@ -275,6 +305,7 @@ function VocForm({ initial, onSaved, onCancel }) {
     e.preventDefault();
     setSaving(true);
     try {
+      if (await stopIfChanged()) return;   // 사진 올리기 전에 확인 (멈추면 사진도 안 올라감)
       const uploaded = [];
       for (const original of newFiles) {
         const file = await shrinkImage(original);
@@ -323,6 +354,7 @@ function VocForm({ initial, onSaved, onCancel }) {
       const removed = (initial?.photos || []).filter(p => !keptPhotos.includes(p));
       if (removed.length) await db.storage.from(PHOTO_BUCKET).remove(removed);
 
+      if (initial) baseRef.current = data;
       setCases(prev => initial ? prev.map(c => c.id === data.id ? data : c) : [data, ...prev]);
       toast(initial ? '✅ VOC 수정 완료' : '✅ VOC 접수 완료');
       newFiles.forEach(f => URL.revokeObjectURL(f.preview));
