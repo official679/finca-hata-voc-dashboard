@@ -3,14 +3,162 @@
 // 브랜드는 한 번에 하나씩 (핀카 먼저). '전체' 보기는 쓰지 않음
 const BRAND_FILTER = [{ key: '핀카', label: '핀카' }, { key: '하타', label: '하타' }];
 
+// ---------- 분석 공용 조건으로 거르기 (요약 줄과 각 탭이 같은 함수 → 숫자가 같게) ----------
+const afPidName = (r, productById) => (r.product_id && productById.get(r.product_id)?.product_name) || r.product_name || '';
+const afDay = (r) => (r.written_at || '').slice(0, 10);
+const afVocQ = (c, q, productById) => matchQuery(q, caseProductName(c, productById), c.reason_category, c.reason_detail, c.voc_type);
+const afVoc = (cases, af, productById) => cases.filter(c => c.brand === af.brand && c.received_date >= af.from && c.received_date <= af.to && afVocQ(c, af.q, productById));
+const afReviews = (rows, af, productById) => rows.filter(r => r.brand === af.brand && r.written_at && afDay(r) >= af.from && afDay(r) <= af.to && matchQuery(af.q, afPidName(r, productById), r.content));
+const afBoard = (rows, af, productById) => rows.filter(r => isInquiry(r) && !isStaffAnswer(r.content) && r.brand === af.brand && r.written_at && afDay(r) >= af.from && afDay(r) <= af.to &&
+  matchQuery(af.q, afPidName(r, productById), r.product_name, r.title, r.content));
+const afHtDay = (r) => toISODate(new Date(r.written_at));
+const afHappytalk = (rows, af, productById) => rows.filter(r => r.brand === af.brand && r.written_at && afHtDay(r) >= af.from && afHtDay(r) <= af.to &&
+  matchQuery(af.q, afPidName(r, productById), r.product_name, r.order_no, r.content, r.answer, r.hint));
+// 반품·판매는 월 단위 (주문일 월, 없으면 요청일 월) = 반품·교환 탭과 같은 규칙
+const afRetMonth = (r) => (r.order_date || r.claim_date || '').slice(0, 7);
+const afReturnsQ = (r, q) => matchQuery(q, r.product_name, r.option_text, r.reason_raw, r.reason_detail);
+const afReturns = (rows, af) => rows.filter(r => { const m = afRetMonth(r); return m && m >= af.fromYm && m <= af.toYm && afReturnsQ(r, af.q); });
+const afSoldLines = (net, af) => (net.lines || []).filter(o => o.ym >= af.fromYm && o.ym <= af.toYm && matchQuery(af.q, o.name));
+const loadReturnItems = (brand) => cachedLoad(`ret|${brand}`, () => fetchAll(() => db.from('return_items').select('*').eq('brand', brand).order('id')));
+const loadNetOrdersCached = (brand, fromYm, toYm) => cachedLoad(`net|${brand}|${fromYm}|${toYm}`, () => loadNetOrders(brand, fromYm, toYm));
+// 리뷰 목록(#/review-list)으로 넘길 때 그 화면의 기간 키로 (가장 가까운 것)
+const afToReviewPeriod = (af) => {
+  if (af.period === '7d' || af.period === 'lastMonth') return af.period === '7d' ? '7d' : '-1';
+  const now = new Date(), [y, m] = af.fromYm.split('-').map(Number);
+  return String(Math.max(1, (now.getFullYear() - y) * 12 + (now.getMonth() + 1 - m) + 1));
+};
+const afMonthAligned = (af) => af.from.endsWith('-01') && (af.to === today() || af.to === toISODate(new Date(Number(af.toYm.slice(0, 4)), Number(af.toYm.slice(5)), 0)));
+
+function useAnalysisData(af) {
+  const { brand, from, to, fromYm, toYm } = af;
+  const [d, setD] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    setD(null);
+    Promise.all([
+      loadReturnItems(brand),
+      loadNetOrdersCached(brand, fromYm, toYm),
+      fetchAll(() => db.from('review_items').select('id,brand,platform,product_name,product_id,rating,content,written_at,check_status').eq('brand', brand).gte('written_at', from).order('id')),
+      fetchAll(() => db.from('board_items').select('id,brand,platform,product_name,product_id,option_text,title,content,written_at,inquiry_type').eq('brand', brand).gte('written_at', from).order('id')),
+      fetchAll(() => db.from('happytalk_items').select('id,brand,written_at,order_no,ht_type,product_name,product_id,content,answer,hint').eq('brand', brand).gte('written_at', `${from}T00:00:00+09:00`).order('id')),
+    ]).then(([returns, net, reviews, board, ht]) => { if (alive) setD({ returns, net, reviews, board, ht }); })
+      .catch(e => { if (alive) setD({ error: e.message || String(e) }); });
+    return () => { alive = false; };
+  }, [brand, from, to]);
+  return d;
+}
+
+// 조건에 맞는 원본을 한 엑셀로 (고객 이름 칸 없음) · 시트마다 맨 아래 행 수, 요약 시트에 숫자 = 시트 행 수 확인
+function downloadAnalysisXlsx(af, s) {
+  const wb = XLSX.utils.book_new();
+  const counts = {};
+  const add = (name, rows, sumCol) => {
+    const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ '(비어 있음)': '' }]);
+    const total = sumCol ? rows.reduce((a, r) => a + (Number(r[sumCol]) || 0), 0) : null;
+    XLSX.utils.sheet_add_aoa(ws, [[], [`합계 ${rows.length.toLocaleString()}행${sumCol ? ` · ${sumCol} 합계 ${total.toLocaleString()}` : ''}`]], { origin: -1 });
+    XLSX.utils.book_append_sheet(wb, ws, name);
+    counts[name] = sumCol ? total : rows.length;
+  };
+  const day = (v) => (v ? String(v).slice(0, 10) : '');
+  const sheets = [
+    ['판매', s.soldLines.map(o => ({ 월: o.ym, 판매처: o.platform, 상품명: o.name, 판매수: o.n })), '판매수'],
+    ['반품교환', s.ret.map(r => ({ 주문일: r.order_date || '', 요청일: r.claim_date || '', 판매처: r.platform, 주문번호: r.order_no || '', 상품명: r.product_name || '', 옵션: r.option_text || '', 구분: r.kind, 사유묶음: r.reason_group || '', 판매처사유: r.reason_raw || '', 상세사유: r.reason_detail || '', 과실: r.is_fault ? 'O' : '', 대분류: r.category || '' }))],
+    ['VOC', s.voc.map(c => ({ 접수일: c.received_date, 플랫폼: c.platform || '', 주문번호: c.order_no || '', 상품명: caseProductName(c, s.productById), VOC구분: c.voc_type || '', 과실: isFault(c.voc_type) ? 'O' : '', 사유: c.reason_category || '', 상세사유: c.reason_detail || '', 진행: c.status || '', 처리기록: c.note || '' }))],
+    ['리뷰', s.reviews.map(r => ({ 작성일: day(r.written_at), 플랫폼: r.platform || '', 상품명: afPidName(r, s.productById), 별점: r.rating ?? '', 부정: s.isNeg(r) ? 'O' : '', 내용: r.content || '' }))],
+    ['게시판', s.board.map(r => ({ 작성일: day(r.written_at), 플랫폼: r.platform || '', 유형: r.inquiry_type || '', 상품명: afPidName(r, s.productById), 옵션: r.option_text || '', 제목: r.title || '', 내용: r.content || '' }))],
+    ['해피톡', s.ht.map(r => ({ 상담일: afHtDay(r), 주문번호: r.order_no || '', 유형: r.ht_type || '기타', 상품명: afPidName(r, s.productById), 고객: r.content || '', 안내: r.answer || '', 개선힌트: r.hint || '' }))],
+  ];
+  const expect = { 판매: s.sold, 반품교환: s.ret.length, VOC: s.voc.length, 리뷰: s.reviews.length, 게시판: s.board.length, 해피톡: s.ht.length };
+  sheets.forEach(([name, rows, sumCol]) => add(name, rows, sumCol));
+  const summary = [
+    ['조건', `${af.brand} · ${af.from} ~ ${af.to}${af.q ? ` · 검색 '${af.q}'` : ''}`],
+    ['반품·판매 기간', `${af.fromYm} ~ ${af.toYm} (월 단위, 주문월 기준)`],
+    [],
+    ['항목', '요약 숫자', '시트 행 수(판매는 판매수 합계)', '확인'],
+    ...sheets.map(([name]) => [name, expect[name], counts[name], expect[name] === counts[name] ? 'OK' : '⚠️ 안 맞음']),
+    ['반품·교환율', s.sold ? `${(s.ret.length / s.sold * 100).toFixed(1)}%` : '-'],
+    ['반품 중 과실', s.retFault],
+    ['VOC 중 과실', s.vocFault],
+    ['부정 리뷰', s.neg],
+  ];
+  if (sheets.some(([name]) => expect[name] !== counts[name])) summary.push([], ['⚠️ 요약 숫자와 시트 행 수가 안 맞아요. 이 파일 숫자는 쓰기 전에 확인해 주세요.']);
+  const ws = XLSX.utils.aoa_to_sheet(summary);
+  XLSX.utils.book_append_sheet(wb, ws, '요약');
+  wb.SheetNames.unshift(wb.SheetNames.pop());   // 요약 시트를 맨 앞으로
+  const safe = (t) => String(t).replace(/[\\/:*?"<>|\s]+/g, '_');
+  XLSX.writeFile(wb, `분석_${af.brand}_${af.from}~${af.to}${af.q ? '_' + safe(af.q) : ''}.xlsx`);
+}
+
+// 분석 메뉴 맨 위 한 줄: 브랜드·기간·검색 + 요약 숫자(누르면 그 탭) + 엑셀
+function AnalysisBar({ route, go }) {
+  const af = useAnalysisFilter();
+  const { cases, productById } = useApp();
+  const d = useAnalysisData(af);
+  const [qText, setQText] = useState(af.q);
+  useEffect(() => { setQText(af.q); }, [af.q]);
+  useEffect(() => { const t = setTimeout(() => { if (qText !== af.q) af.set({ q: qText }); }, 350); return () => clearTimeout(t); }, [qText]);
+
+  const s = useMemo(() => {
+    if (!d || d.error) return null;
+    const negMax = loadNegMax();
+    const isNeg = (r) => isNegReview(r, negMax);
+    const voc = afVoc(cases, af, productById);
+    const ret = afReturns(d.returns, af);
+    const soldLines = afSoldLines(d.net, af);
+    const reviews = afReviews(d.reviews, af, productById);
+    return {
+      productById, isNeg, voc, ret, soldLines, reviews,
+      sold: soldLines.reduce((a, o) => a + o.n, 0),
+      retFault: ret.filter(r => r.is_fault).length,
+      vocFault: voc.filter(c => isFault(c.voc_type)).length,
+      neg: reviews.filter(isNeg).length,
+      board: afBoard(d.board, af, productById),
+      ht: afHappytalk(d.ht, af, productById),
+    };
+  }, [d, cases, productById, af.brand, af.from, af.to, af.q]);
+
+  const pctTxt = (n, t) => (t ? `${(n / t * 100).toFixed(1)}%` : '-');
+  const item = (tab, label, value, sub) => (
+    <button key={tab + label} className={`af-item${route === tab ? ' active' : ''}`} onClick={() => go(tab)} title="누르면 이 탭으로">
+      <span className="af-label">{label}</span><b>{value}</b>{sub && <small>{sub}</small>}
+    </button>
+  );
+  const n = (x) => x.toLocaleString();
+
+  return (
+    <div className="af-bar">
+      <div className="af-row">
+        <Segmented options={BRAND_ONLY} value={af.brand} onChange={v => af.set({ brand: v })} />
+        <Segmented options={AF_PERIODS} value={af.period} onChange={v => af.set(v === 'custom' ? { period: v, from: af.from, to: af.to } : { period: v })} />
+        {af.period === 'custom' && <span className="af-dates">
+          <input type="date" className="input" value={af.from} max={af.to} onChange={e => e.target.value && af.set({ from: e.target.value })} />~
+          <input type="date" className="input" value={af.to} min={af.from} onChange={e => e.target.value && af.set({ to: e.target.value })} />
+        </span>}
+        <input className="input af-q" value={qText} onChange={e => setQText(e.target.value)} placeholder="🔎 상품·사유 검색 (예: 러그 -매트)" />
+        {qText && <button className="btn-link" onClick={() => { setQText(''); af.set({ q: '' }); }}>✕</button>}
+        <button className="btn btn-sm" disabled={!s} onClick={() => downloadAnalysisXlsx(af, s)} title="조건에 맞는 판매·반품교환·VOC·리뷰·게시판·해피톡 원본을 한 엑셀로 (고객 이름 없음)">📥 엑셀</button>
+      </div>
+      <div className="af-row af-sum">
+        {d && d.error ? <span className="muted">❌ 요약을 불러오지 못했어요: {d.error}</span> : !s ? <span className="muted">요약 불러오는 중...</span> : <>
+          {item('returns', '판매', n(s.sold), '개')}
+          {item('returns', '반품·교환', n(s.ret.length), `율 ${pctTxt(s.ret.length, s.sold)} · 과실 ${n(s.retFault)}`)}
+          {item('report', 'VOC', n(s.voc.length), `과실 ${n(s.vocFault)}`)}
+          {item('reviews', '리뷰', n(s.reviews.length), `부정 ${n(s.neg)}`)}
+          {item('board', '게시판 문의', n(s.board.length))}
+          {item('happytalk', '해피톡', n(s.ht.length))}
+        </>}
+      </div>
+      <div className="af-note">{af.from} ~ {af.to}{!afMonthAligned(af) && ` · 판매·반품은 월 단위로 셈 (${af.fromYm} ~ ${af.toYm}, 주문월 기준)`} · 탭 안의 플랫폼·유형 같은 필터는 요약에 안 들어가요</div>
+    </div>
+  );
+}
+
 function ReportPage({ go }) {
   const { cases, productById } = useApp();
-  const [period, setPeriod] = useState('thisMonth');
-  const [brand, setBrand] = useState('핀카');
-
-  const [from, to] = periodRange(period);
-  const brandCases = useMemo(() => cases.filter(c => !brand || c.brand === brand), [cases, brand]);
-  const inPeriod = useMemo(() => brandCases.filter(c => c.received_date >= from && c.received_date <= to), [brandCases, from, to]);
+  const af = useAnalysisFilter();
+  const { brand, from, to } = af;
+  const brandCases = useMemo(() => cases.filter(c => c.brand === brand && afVocQ(c, af.q, productById)), [cases, brand, af.q, productById]);
+  const inPeriod = useMemo(() => afVoc(cases, af, productById), [cases, brand, from, to, af.q, productById]);
   const faults = inPeriod.filter(c => isFault(c.voc_type));
   const open = inPeriod.filter(c => c.status === '접수' || c.status === '확인중');
 
@@ -41,10 +189,7 @@ function ReportPage({ go }) {
 
   return (
     <>
-      <PageHeader title="VOC 현황" desc={`${from === '2000-01-01' ? '전체 기간' : `${fmtDate(from)} ~ ${fmtDate(to)}`} · VOC 접수 기준`}>
-        <Segmented options={BRAND_FILTER} value={brand} onChange={setBrand} />
-        <Segmented options={PERIODS} value={period} onChange={setPeriod} />
-      </PageHeader>
+      <PageHeader title="VOC 현황" desc={`${brand} · ${fmtDate(from)} ~ ${fmtDate(to)}${af.q ? ` · '${af.q}'` : ''} · VOC 접수 기준 · 조건은 위 줄에서`} />
 
       <div className="grid grid-kpi">
         <Kpi label="VOC 접수" value={inPeriod.length} sub="건" />

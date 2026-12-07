@@ -146,29 +146,27 @@ function BoardAnalysisPage() {
   // 데일리 리포트 재입고 상품 줄을 누르면 #/board?brand=…&ids=1,2 → 그 글만 목록에 (2026-10-15 사용자 요청)
   const urlParams = useMemo(() => new URLSearchParams(location.hash.split('?')[1] || ''), []);
   const [onlyIds, setOnlyIds] = useState(() => { const v = urlParams.get('ids'); return v ? new Set(v.split(',').map(Number).filter(Boolean)) : null; });
-  const [brand, setBrand] = useState(urlParams.get('brand') || '핀카');
+  // 브랜드·기간·검색 = 분석 메뉴 위 공용 조건 줄 (2026-12-07). 다른 화면에서 ?brand=로 들어오면 공용 브랜드를 바꿔 줌
+  const af = useAnalysisFilter();
+  const { brand, from, to } = af;
+  useEffect(() => { const b = urlParams.get('brand'); if (b && b !== af.brand) af.set({ brand: b }); }, []);
   const scrolledRef = useRef(false);
   const [editingId, setEditingId] = useState(null);
   const productNames = useMemo(() => [...new Set(products.filter(p => p.brand === PRODUCT_BRAND[brand]).map(p => coreName(p.product_name)).filter(Boolean))].sort(), [products, brand]);
   const [category, setCategory] = useState('');
   const [platform, setPlatform] = useState('');
-  const [period, setPeriod] = useState('6');     // 기본 최근 6개월
-  const [rows, setRows] = useBoard(period === 'all' ? null : reviewPeriodStart(period)[0]);
+  const [rows, setRows] = useBoard(from);
   const [type, setType] = useState('');
   const [sub, setSub] = useState('');   // 상품문의 세부 (2026-10-14)
-  const [q, setQ] = useState('');
   const [product, setProduct] = useState('');
 
-  const [from, to] = reviewPeriodStart(period);
-  const scoped = useMemo(() => (rows || []).filter(r => isInquiry(r) && !isStaffAnswer(r.content) &&
-    (!brand || r.brand === brand) && (!platform || r.platform === platform) && (!category || categoryOf(r.product_id, productById) === category) &&
-    r.written_at && r.written_at.slice(0, 10) >= from && r.written_at.slice(0, 10) <= to), [rows, brand, platform, category, from, to, productById]);
+  const scoped = useMemo(() => afBoard(rows || [], af, productById).filter(r =>
+    (!platform || r.platform === platform) && (!category || categoryOf(r.product_id, productById) === category)), [rows, brand, platform, category, from, to, af.q, productById]);
   // 답변 글 제외 · 상품 연결이 필요한 건 (정리 버튼으로 저장)
   const tidyPlan = useMemo(() => (rows && products.length ? planBoardTidy(rows, products) : new Map()), [rows, products]);
   const [tidyBusy, setTidyBusy] = useState('');
 
   if (!rows) return <div className="loading-screen">게시판 문의 불러오는 중...</div>;
-  if (!rows.length && period === 'all') return <><PageHeader title="게시판 분석" /><div className="card empty">아직 올린 게시판 문의가 없어요. <a href="#/upload">데이터 업로드</a>에서 파일을 올려주세요.</div></>;
 
   const types = BOARD_TYPE_NAMES.map(t => ({ label: t, count: scoped.filter(r => r.inquiry_type === t).length })).filter(t => t.count).sort((a, b) => b.count - a.count);
   const restock = scoped.filter(r => r.inquiry_type === '재입고');
@@ -179,15 +177,13 @@ function BoardAnalysisPage() {
   const monthly = months.map(m => { const rs = scoped.filter(r => r.written_at.startsWith(m)); return { m, total: rs.length, restock: rs.filter(r => r.inquiry_type === '재입고').length }; });
   const monthMax = Math.max(1, ...monthly.map(x => x.total));
 
-  const query = q.trim().toLowerCase();
   const nameOf = (r) => { const full = (r.product_id && productById.get(r.product_id)?.product_name) || r.product_name; return full ? coreName(full) : '(상품 미지정)'; };
   const qText = (r) => `${r.title || ''} ${r.content || ''}`;
   const productQs = scoped.filter(r => r.inquiry_type === '상품문의');
   // '그 외'는 맨 아래·회색 (2026-10-14 사용자 요청)
   const subs = PRODUCT_Q_SUBTYPES.map(([k]) => k).map(k => ({ label: k, count: productQs.filter(r => productQSubtype(qText(r)) === k).length })).filter(x => x.count).sort((a, b) => b.count - a.count)
     .concat([{ label: '그 외', muted: true, count: productQs.filter(r => productQSubtype(qText(r)) === '그 외').length }].filter(x => x.count));
-  const list = onlyIds ? scoped.filter(r => onlyIds.has(r.id)) : scoped.filter(r => (!type || r.inquiry_type === type) && (!sub || (r.inquiry_type === '상품문의' && productQSubtype(qText(r)) === sub)) && (!product || nameOf(r) === product) &&
-    matchQuery(query, r.product_name, r.title, r.content));
+  const list = onlyIds ? scoped.filter(r => onlyIds.has(r.id)) : scoped.filter(r => (!type || r.inquiry_type === type) && (!sub || (r.inquiry_type === '상품문의' && productQSubtype(qText(r)) === sub)) && (!product || nameOf(r) === product));
 
   const setInquiryType = async (id, t) => {
     const { error } = await db.from('board_items').update({ inquiry_type: t }).eq('id', id);
@@ -224,11 +220,9 @@ function BoardAnalysisPage() {
 
   return (
     <>
-      <PageHeader title="게시판 분석" desc={`${from === '2000-01-01' ? '전체 기간' : `${fmtDate(from)} ~`} · 작성일 기준`}>
-        <Segmented options={BRAND_FILTER} value={brand} onChange={setBrand} />
+      <PageHeader title="게시판 분석" desc={`${brand} · ${fmtDate(from)} ~ ${fmtDate(to)}${af.q ? ` · '${af.q}'` : ''} · 작성일 기준 · 조건은 위 줄에서`}>
         <Select value={platform} onChange={setPlatform} options={platforms} placeholder="플랫폼 전체" />
         <Select value={category} onChange={setCategory} options={categoryOptions(products)} placeholder="대분류 전체" />
-        <Segmented options={REVIEW_PERIODS} value={period} onChange={setPeriod} />
       </PageHeader>
 
       {tidyPlan.size > 0 && (
@@ -297,13 +291,12 @@ function BoardAnalysisPage() {
           <span>문의 목록 <small>{list.length.toLocaleString()}건{product ? ` · ${product}` : ''} · 유형이 틀리면 바로 바꿀 수 있어요</small></span>
           <span className="filters">
             <Select value={type} onChange={v => { setType(v); setSub(''); }} options={BOARD_TYPE_NAMES} placeholder="유형 전체" />{sub && <span className="chip chip-blue">세부: {sub} <button className="btn-link" onClick={() => setSub('')}>✕</button></span>}
-            <input className="input" value={q} onChange={e => setQ(e.target.value)} placeholder="상품명·내용 검색" />
             {onlyIds && <span className="chip chip-blue">📸 데일리 리포트에서 연 글 <button className="btn-link" onClick={() => { setOnlyIds(null); history.replaceState(null, '', '#/board'); }}>✕ 전체 보기</button></span>}
-            {(type || sub || product || q) && <button className="btn-link" onClick={() => { setType(''); setSub(''); setProduct(''); setQ(''); }}>초기화</button>}
+            {(type || sub || product) && <button className="btn-link" onClick={() => { setType(''); setSub(''); setProduct(''); }}>초기화</button>}
           </span>
         </div>
         <datalist id={`board-products-${brand}`}>{productNames.map(n => <option key={n} value={n} />)}</datalist>
-        <Paged items={list} resetKey={`${type}|${sub}|${product}|${q}|${brand}|${platform}|${period}`} empty="해당하는 문의가 없어요" render={r => (
+        <Paged items={list} resetKey={`${type}|${sub}|${product}|${af.q}|${brand}|${platform}|${from}|${to}`} empty="해당하는 문의가 없어요" render={r => (
           <div className="review-card" key={r.id}>
             <div className="review-head">
               <Select value={r.inquiry_type || '기타'} onChange={t => setInquiryType(r.id, t)} options={BOARD_TYPE_NAMES} />

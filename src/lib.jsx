@@ -336,6 +336,55 @@ function matchQuery(q, ...fields) {
   return toks.every(has) && !nots.some(has);
 }
 
+// ---------- 분석 메뉴 공용 조건 (2026-12-07) ----------
+// '분석' 탭 5개(VOC 현황·반품교환·리뷰·게시판·해피톡)가 같은 브랜드·기간·검색어를 씀 → 위 조건 줄(insights.jsx AnalysisBar)에서 한 번만 고름
+// 탭을 옮겨도·새로고침해도 유지 (sessionStorage = 이 창에서만, 창을 닫으면 기본값)
+const AF_PERIODS = [
+  { key: '7d', label: '지난 7일' }, { key: 'thisMonth', label: '이번 달' }, { key: 'lastMonth', label: '지난 달' },
+  { key: '3m', label: '최근 3개월' }, { key: 'year', label: '올해' }, { key: 'custom', label: '직접' },
+];
+const AF_DEFAULT = { brand: '핀카', period: '3m', from: '', to: '', q: '' };
+function afRange(f) {
+  const now = new Date(), t = toISODate(now);
+  switch (f.period) {
+    case '7d': return [toISODate(addDays(now, -6)), t];
+    case 'thisMonth': return periodRange('thisMonth');
+    case 'lastMonth': return periodRange('lastMonth');
+    case 'year': return [`${now.getFullYear()}-01-01`, t];
+    case 'custom': return [f.from || t, f.to && f.to >= (f.from || '') ? f.to : t];
+    default: return [toISODate(new Date(now.getFullYear(), now.getMonth() - 2, 1)), t];   // 최근 3개월 (이번 달 포함)
+  }
+}
+let afMem = null;
+function readAF() {
+  if (afMem) return afMem;
+  try { afMem = { ...AF_DEFAULT, ...JSON.parse(sessionStorage.getItem('analysisFilter') || '{}') }; } catch { afMem = { ...AF_DEFAULT }; }
+  return afMem;
+}
+function setAF(patch) {
+  afMem = { ...readAF(), ...patch };
+  try { sessionStorage.setItem('analysisFilter', JSON.stringify(afMem)); } catch {}
+  window.dispatchEvent(new Event('analysisfilter'));
+}
+// { brand, period, q, from, to (YYYY-MM-DD), fromYm, toYm (YYYY-MM), set(patch) }
+function useAnalysisFilter() {
+  const [f, setF] = useState(readAF);
+  useEffect(() => { const on = () => setF(readAF()); window.addEventListener('analysisfilter', on); return () => window.removeEventListener('analysisfilter', on); }, []);
+  const [from, to] = afRange(f);
+  return { ...f, from, to, fromYm: from.slice(0, 7), toYm: to.slice(0, 7), set: setAF };
+}
+
+// 같은 데이터를 두 곳(분석 요약 줄·반품 탭)이 부를 때 한 번만 불러오기 (1분 동안 재사용)
+const loadCache = new Map();
+function cachedLoad(key, fn, ttl = 60000) {
+  const hit = loadCache.get(key);
+  if (hit && Date.now() - hit.t < ttl) return hit.p;
+  const p = fn();
+  loadCache.set(key, { t: Date.now(), p });
+  p.catch(() => loadCache.delete(key));
+  return p;
+}
+
 // 한 페이지에 볼 개수 (목록마다 이 PC에 기억)
 const PAGE_SIZES = [15, 50, 100];
 function usePageSize(key, def = 15) {

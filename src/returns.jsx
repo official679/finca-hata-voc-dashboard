@@ -330,12 +330,11 @@ async function loadNetOrders(brand, fromYm, toYm) {
 }
 
 function ReturnsPage() {
-  const [brand, setBrand] = useState('핀카');
+  // 브랜드·기간·검색 = 분석 메뉴 위 공용 조건 줄 (2026-12-07). 기간은 월 단위로 셈. 반품·교환은 2026년 1월부터 다 들어 있음
+  const af = useAnalysisFilter();
+  const { brand, fromYm: from, toYm: to, q } = af;
   const [rows, setRows] = useState(null);
   const [orders, setOrders] = useState(null);
-  // 기본 = 최근 3개월 (이번 달 포함). 반품·교환은 2026년 1월부터 다 들어 있음 (11/13 빈 기간 보충)
-  const [from, setFrom] = useState(() => { const d = new Date(); return toISODate(new Date(d.getFullYear(), d.getMonth() - 2, 1)).slice(0, 7); });
-  const [to, setTo] = useState(() => today().slice(0, 7));
   const [listPage, setListPage] = useState(1);
   const [listSize, setListSize] = usePageSize('returns-list');
   const [openId, setOpenId] = useState(null);
@@ -343,14 +342,13 @@ function ReturnsPage() {
   const [prodQ, setProdQ] = useState('');
   const [platform, setPlatform] = useState('');
   const [faultOnly, setFaultOnly] = useState(false);
-  const [q, setQ] = useState('');
 
   useEffect(() => {
     let alive = true;
     setRows(null); setOrders(null);
-    fetchAll(() => db.from('return_items').select('*').eq('brand', brand).order('id'))
+    loadReturnItems(brand)
       .then(r => { if (alive) setRows(r); }).catch(() => { if (alive) setRows([]); });
-    loadNetOrders(brand, from, to).then(o => { if (alive) setOrders(o); }).catch(() => { if (alive) setOrders({ byMonth: {}, byProduct: {}, lines: [] }); });
+    loadNetOrdersCached(brand, from, to).then(o => { if (alive) setOrders(o); }).catch(() => { if (alive) setOrders({ byMonth: {}, byProduct: {}, lines: [] }); });
     return () => { alive = false; };
   }, [brand, from, to]);
 
@@ -376,12 +374,10 @@ function ReturnsPage() {
   }, [rows, from, to]);
   const months = [];
   for (let d = parseDate(`${from}-01`); toISODate(d).slice(0, 7) <= to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) months.push(toISODate(d).slice(0, 7));
-  const monthOpts = [];
-  for (let d = new Date(2026, 0, 1); d <= new Date(); d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) monthOpts.push(toISODate(d).slice(0, 7));
 
   const inPeriod = (rows || []).filter(r => { const m = monthOf(r); return m && m >= from && m <= to; });
   const platforms = [...new Set(inPeriod.map(r => r.platform))].sort();
-  const view = inPeriod.filter(r => (!platform || r.platform === platform) && (!faultOnly || r.is_fault) && matchQuery(q, r.product_name, r.option_text, r.reason_raw, r.reason_detail));
+  const view = inPeriod.filter(r => (!platform || r.platform === platform) && (!faultOnly || r.is_fault) && afReturnsQ(r, q));
   const ret = view.filter(r => r.kind === '반품').length, exc = view.filter(r => r.kind === '교환').length;
   const fault = view.filter(r => r.is_fault).length;
   // 판매 수(분모): 검색어·판매처를 고르면 그 조건에 맞는 판매 상품만 다시 셈 (과실만 보기는 분모 그대로 = 과실률)
@@ -433,19 +429,14 @@ function ReturnsPage() {
 
   return (
     <>
-      <PageHeader title="반품·교환 분석" desc="상품별·사유별 반품·교환 · 반품·교환율 = 반품·교환 ÷ 판매 상품 수(취소 제외)">
-        <Segmented options={BRAND_FILTER} value={brand} onChange={setBrand} />
-      </PageHeader>
+      <PageHeader title="반품·교환 분석" desc={`${brand} · ${from.replace('-', '.')} ~ ${to.replace('-', '.')} (월 단위)${q ? ` · '${q}'` : ''} · 반품·교환율 = 반품·교환 ÷ 판매 상품 수(취소 제외) · 조건은 위 줄에서`} />
       <div className="filters">
-        <select className="input" style={{ width: 'auto' }} value={from} onChange={e => setFrom(e.target.value)}>{monthOpts.map(m => <option key={m} value={m}>{m.replace('-', '.')}부터</option>)}</select>
-        <select className="input" style={{ width: 'auto' }} value={to} onChange={e => setTo(e.target.value)}>{monthOpts.map(m => <option key={m} value={m}>{m.replace('-', '.')}까지</option>)}</select>
         <select className="input" style={{ width: 'auto' }} value={platform} onChange={e => setPlatform(e.target.value)}>
           <option value="">판매처 전체</option>{platforms.map(p => <option key={p}>{p}</option>)}
         </select>
         <label className={`chip ${faultOnly ? 'chip-red' : ''}`} style={{ cursor: 'pointer', display: 'inline-flex', gap: 4, alignItems: 'center' }}>
           <input type="checkbox" checked={faultOnly} onChange={e => setFaultOnly(e.target.checked)} style={{ width: 'auto' }} /> 과실만
         </label>
-        <input className="input" style={{ maxWidth: 220 }} value={q} onChange={e => setQ(e.target.value)} placeholder="상품·사유 검색 (단어 일부)" />
       </div>
 
       {!rows ? <div className="empty">불러오는 중...</div> : !inPeriod.length ? (

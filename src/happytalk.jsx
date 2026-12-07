@@ -125,14 +125,13 @@ function parseHtPaste(text) {
 function HappytalkPage() {
   const { products, productById } = useApp();
   const toast = useToast();
-  const [brand, setBrand] = useState('핀카');
-  const [period, setPeriod] = useState('7d');
-  const [from, to] = reviewPeriodStart(period);
-  const [rows, setRows] = useSince('happytalk_items', 'id,brand,written_at,order_no,ht_type,product_name,product_id,content,answer,hint', period === 'all' ? null : `${from}T00:00:00+09:00`);
+  // 브랜드·기간·검색 = 분석 메뉴 위 공용 조건 줄 (2026-12-07)
+  const af = useAnalysisFilter();
+  const { brand, from, to } = af;
+  const [rows, setRows] = useSince('happytalk_items', 'id,brand,written_at,order_no,ht_type,product_name,product_id,content,answer,hint', `${from}T00:00:00+09:00`);
   const [type, setType] = useState('');
   const [product, setProduct] = useState('');
   const [onlyHint, setOnlyHint] = useState(false);
-  const [q, setQ] = useState('');
   const [pasteOpen, setPasteOpen] = useState(false);
   const [paste, setPaste] = useState('');
   const [busy, setBusy] = useState(false);
@@ -187,20 +186,16 @@ function HappytalkPage() {
 
   if (!rows) return <div className="loading-screen">해피톡 상담 불러오는 중...</div>;
 
-  const scoped = rows.filter(r => r.brand === brand && r.written_at && toISODate(new Date(r.written_at)) <= to);
+  const scoped = afHappytalk(rows, af, productById);
   const types = HT_TYPES.map(t => ({ label: t, count: scoped.filter(r => (r.ht_type || '기타') === t).length })).filter(t => t.count).sort((a, b) => b.count - a.count);
   const byProduct = [...scoped.reduce((m, r) => { const n = nameOf(r); if (n) m.set(n, (m.get(n) || 0) + 1); return m; }, new Map())].sort((a, b) => b[1] - a[1]).slice(0, 10);
   const hints = scoped.filter(r => r.hint);
   const days = new Set(scoped.map(r => toISODate(new Date(r.written_at)))).size;
-  const list = scoped.filter(r => (!type || (r.ht_type || '기타') === type) && (!product || nameOf(r) === product) && (!onlyHint || r.hint) &&
-    matchQuery(q.trim().toLowerCase(), r.product_name, r.order_no, r.content, r.answer, r.hint));
+  const list = scoped.filter(r => (!type || (r.ht_type || '기타') === type) && (!product || nameOf(r) === product) && (!onlyHint || r.hint));
 
   return (
     <>
-      <PageHeader title="해피톡 분석" desc={`${from === '2000-01-01' ? '전체 기간' : `${fmtDate(from)} ~`} · 상담 시각 기준 · 종료된 상담만`}>
-        <Segmented options={BRAND_FILTER} value={brand} onChange={setBrand} />
-        <Segmented options={REVIEW_LIST_PERIODS} value={period} onChange={setPeriod} />
-      </PageHeader>
+      <PageHeader title="해피톡 분석" desc={`${brand} · ${fmtDate(from)} ~ ${fmtDate(to)}${af.q ? ` · '${af.q}'` : ''} · 상담 시각 기준 · 종료된 상담만 · 조건은 위 줄에서`} />
 
       {pasteCard}
 
@@ -228,11 +223,10 @@ function HappytalkPage() {
             <span className="filters">
               <Select value={type} onChange={setType} options={HT_TYPES} placeholder="유형 전체" />
               <label style={{ display: 'inline-flex', gap: 4, alignItems: 'center', whiteSpace: 'nowrap' }}><input type="checkbox" checked={onlyHint} onChange={e => setOnlyHint(e.target.checked)} /> 💡 개선 힌트 있는 것만</label>
-              <input className="input" value={q} onChange={e => setQ(e.target.value)} placeholder="상품·주문번호·내용 검색" />
-              {(type || product || onlyHint || q) && <button className="btn-link" onClick={() => { setType(''); setProduct(''); setOnlyHint(false); setQ(''); }}>초기화</button>}
+              {(type || product || onlyHint) && <button className="btn-link" onClick={() => { setType(''); setProduct(''); setOnlyHint(false); }}>초기화</button>}
             </span>
           </div>
-          <Paged items={list} resetKey={`${type}|${product}|${onlyHint}|${q}|${brand}|${period}`} empty="해당하는 상담이 없어요" render={r => (
+          <Paged items={list} resetKey={`${type}|${product}|${onlyHint}|${af.q}|${brand}|${from}|${to}`} empty="해당하는 상담이 없어요" render={r => (
             <div className="review-card" key={r.id}>
               <div className="review-head">
                 <Select value={r.ht_type || '기타'} onChange={t => setHtType(r.id, t)} options={HT_TYPES} />

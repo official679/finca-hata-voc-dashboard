@@ -173,24 +173,22 @@ function loadNegMax() { try { return Number(localStorage.getItem('reviewNegMax')
 function ReviewAnalysisPage() {
   const { productById, products } = useApp();
   const toast = useToast();
-  const [brand, setBrand] = useState('핀카');   // 한 브랜드씩 보기 (핀카 먼저)
+  // 브랜드·기간·검색 = 분석 메뉴 위 공용 조건 줄 (2026-12-07)
+  const af = useAnalysisFilter();
+  const { brand, from, to } = af;
   const [category, setCategory] = useState('');
   const [platform, setPlatform] = useState('');
-  const [period, setPeriod] = useState('6');     // 기본 최근 6개월 (데이터가 쌓여도 빠르게)
-  const [reviews, setReviews] = useReviews(period === 'all' ? null : reviewPeriodStart(period)[0]);
+  const [reviews, setReviews] = useReviews(from);
   const [negMax, setNegMax] = useState(loadNegMax);
 
   useEffect(() => { try { localStorage.setItem('reviewNegMax', String(negMax)); } catch {} }, [negMax]);
 
-  const [from, to] = reviewPeriodStart(period);
-  const scoped = useMemo(() => (reviews || []).filter(r =>
-    (!brand || r.brand === brand) && (!platform || r.platform === platform) && (!category || categoryOf(r.product_id, productById) === category) &&
-    r.written_at && r.written_at.slice(0, 10) >= from && r.written_at.slice(0, 10) <= to), [reviews, brand, platform, category, from, to, productById]);
+  const scoped = useMemo(() => afReviews(reviews || [], af, productById).filter(r =>
+    (!platform || r.platform === platform) && (!category || categoryOf(r.product_id, productById) === category)), [reviews, brand, platform, category, from, to, af.q, productById]);
   const isNeg = (r) => isNegReview(r, negMax);
   const enriched = useMemo(() => scoped.map(r => ({ ...r, neg: isNeg(r), themes: reviewThemes(r.content, isNeg(r)), name: (r.product_id && productById.get(r.product_id)?.product_name) || r.product_name || '(상품명 없음)' })), [scoped, negMax, productById]);
 
   if (!reviews) return <div className="loading-screen">리뷰 불러오는 중...</div>;
-  if (!reviews.length && period === 'all') return <><PageHeader title="리뷰 분석" /><div className="card empty">아직 올린 리뷰가 없어요. <a href="#/upload">데이터 업로드</a>에서 파일을 올려주세요.</div></>;
 
   const neg = enriched.filter(r => r.neg);
   const pos = enriched.filter(r => !r.neg);
@@ -210,11 +208,9 @@ function ReviewAnalysisPage() {
 
   return (
     <>
-      <PageHeader title="리뷰 분석" desc={`${from === '2000-01-01' ? '전체 기간' : `${fmtDate(from)} ~`} · 작성일 기준 · 부정 = 리뷰 목록 체크 '부정' (체크 없으면 ${negMax}점 이하)`}>
-        <Segmented options={BRAND_ONLY} value={brand} onChange={setBrand} />
+      <PageHeader title="리뷰 분석" desc={`${brand} · ${fmtDate(from)} ~ ${fmtDate(to)}${af.q ? ` · '${af.q}'` : ''} · 작성일 기준 · 부정 = 리뷰 목록 체크 '부정' (체크 없으면 ${negMax}점 이하)`}>
         <Select value={platform} onChange={setPlatform} options={platforms} placeholder="플랫폼 전체" />
         <Select value={category} onChange={setCategory} options={categoryOptions(products)} placeholder="대분류 전체" />
-        <Segmented options={REVIEW_PERIODS} value={period} onChange={setPeriod} />
         <Select value={String(negMax)} onChange={v => setNegMax(Number(v))} options={[{ value: '3', label: '부정: 3점 이하' }, { value: '2', label: '부정: 2점 이하' }]} />
       </PageHeader>
 
@@ -251,11 +247,11 @@ function ReviewAnalysisPage() {
       <div className="grid grid-2w" style={{ marginTop: 16 }}>
         <div className="card">
           <div className="card-title">👍 좋았던 점 <small>긍정 리뷰 기준 · 누르면 리뷰 목록에서 볼 수 있어요</small></div>
-          <ThemeBars items={themeCount(pos).slice(0, 10)} total={pos.length} color="var(--accent)" onPick={name => openReviewList({ brand, period, theme: name, stars: 'pos' })} />
+          <ThemeBars items={themeCount(pos).slice(0, 10)} total={pos.length} color="var(--accent)" onPick={name => openReviewList({ brand, period: afToReviewPeriod(af), theme: name, stars: 'pos' })} />
         </div>
         <div className="card">
           <div className="card-title">👎 불만 사항 <small>부정 리뷰 기준 · 누르면 리뷰 목록에서 볼 수 있어요</small></div>
-          <ThemeBars items={themeCount(neg).slice(0, 10)} total={neg.length} color="var(--danger)" onPick={name => openReviewList({ brand, period, theme: name, stars: 'neg' })} />
+          <ThemeBars items={themeCount(neg).slice(0, 10)} total={neg.length} color="var(--danger)" onPick={name => openReviewList({ brand, period: afToReviewPeriod(af), theme: name, stars: 'neg' })} />
         </div>
       </div>
 
@@ -266,7 +262,7 @@ function ReviewAnalysisPage() {
             <thead><tr><th>상품명</th><th>브랜드</th><th className="num">리뷰</th><th className="num">부정</th><th className="num">부정 비중</th><th className="num">평균 별점</th><th>주요 불만</th></tr></thead>
             <tbody>
               {byProduct.map(p => (
-                <tr key={p.name} className="clickable" onClick={() => openReviewList({ brand, period, product: p.name, stars: 'neg' })}>
+                <tr key={p.name} className="clickable" onClick={() => openReviewList({ brand, period: afToReviewPeriod(af), product: p.name, stars: 'neg' })}>
                   <td className="ellipsis" title={p.name}>{p.name}</td>
                   <td>{p.brand}</td>
                   <td className="num">{p.count}</td>

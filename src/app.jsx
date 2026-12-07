@@ -201,7 +201,7 @@ function Shell({ session }) {
             <button onClick={() => db.auth.signOut()}>로그아웃</button>
           </div>
         </aside>
-        <main className="main">{hub && data.ready && !data.loadError && <HubTabs hub={hub} route={route} go={go} />}{page}</main>
+        <main className="main">{hub && data.ready && !data.loadError && <HubTabs hub={hub} route={route} go={go} />}{hub === 'analysis' && data.ready && !data.loadError && <AnalysisBar route={route} go={go} />}{page}</main>
       </div>
     </AppContext.Provider>
   );
