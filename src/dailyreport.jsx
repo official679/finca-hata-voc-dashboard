@@ -210,6 +210,19 @@ function isHiddenInReport(c, productById) {
   const nm = `${caseProductName(c, productById) || ''} ${c.product_name || ''}`;
   return HIDE_IN_REPORT.some(h => h.match.test(nm));
 }
+// 리포트 VOC 표에서 한 줄로 묶는 건 (건수는 그대로). 끝나면 비우기 [] (2026-12-14 사용자: 산리오 파자마 오배송 30여 건이 표를 덮음)
+const GROUP_IN_REPORT = [{ match: /산리오.*파자마/, type: /오배송/, label: '산리오 파자마 오배송 (초코캣↔챠미키티)', note: '오클릭 매칭 검색어 오류 → 맞교환 처리' }];
+function groupVocRows(vocs, productById) {
+  const out = [], seen = new Map();
+  for (const c of vocs) {
+    const nm = `${caseProductName(c, productById) || ''} ${c.product_name || ''}`;
+    const g = GROUP_IN_REPORT.find(x => x.match.test(nm) && x.type.test(`${c.voc_type || ''} ${c.reason_category || ''} ${c.reason_detail || ''}`));
+    if (!g) { out.push({ c }); continue; }
+    if (!seen.has(g)) { const row = { g, items: [] }; seen.set(g, row); out.push(row); }
+    seen.get(g).items.push(c);
+  }
+  return out;
+}
 
 function DailyReportBrand({ brand, rows, vocs, hidden, photos, productById, extra, from, to, week0 }) {
   const color = BRAND_COLOR[brand];
@@ -321,7 +334,15 @@ function DailyReportBrand({ brand, rows, vocs, hidden, photos, productById, extr
       {!vocs.length ? <div className="dr-empty">접수된 VOC 없음</div> : (
         <table className="dr-table dr-voc">
           <thead><tr><th>NO.</th><th>상품명</th><th>고객 인입 / VOC 내용</th><th>처리 방법</th><th>이미지</th></tr></thead>
-          <tbody>{vocs.map((c, i) => (
+          <tbody>{groupVocRows(vocs, productById).map(({ c, g, items }, i) => g ? (
+            <tr key={'g' + i}>
+              <td>{i + 1}</td>
+              <td className="dr-prod">{g.label}<div className="dr-meta">{[...new Set(items.map(x => x.platform).filter(Boolean))].join('·')} · {items.length}건</div></td>
+              <td className="dr-text">{`${items.length}건 묶음\n` + items.slice(0, 2).map(x => x.reason_detail || '').filter(Boolean).join('\n')}</td>
+              <td className="dr-text">{g.note}</td>
+              <td>{(() => { const p = items.map(x => (x.photos || [])[0]).find(p => p && photos[p]); return p ? <img src={photos[p]} alt="" /> : <span className="dr-meta">-</span>; })()}</td>
+            </tr>
+          ) : (
             <tr key={c.id}>
               <td>{i + 1}</td>
               <td className="dr-prod">{caseProductName(c, productById)}<div className="dr-meta">{[c.platform, c.reason_category].filter(Boolean).join(' · ')}</div></td>
