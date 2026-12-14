@@ -429,6 +429,11 @@ function VocForm({ initial, onSaved, onCancel }) {
         {field('VOC 구분', <Select className="" value={form.voc_type} onChange={set('voc_type')} options={withCurrent(codeOptions('voc_type'), form.voc_type)} placeholder="선택" />)}
         {field('문의 채널', <Select className="" value={form.consult_method} onChange={set('consult_method')} options={withCurrent(codeOptions('consult_method'), form.consult_method)} placeholder="선택" />)}
         {field('사유 카테고리', <Select className="" value={form.reason_category} onChange={set('reason_category')} options={withCurrent(codeOptions('reason'), form.reason_category)} placeholder="선택" />)}
+        {/오배송|누락/.test(form.voc_type || '') && (
+          <div className="muted" style={{ gridColumn: '1 / -1', fontSize: 12, marginTop: -6 }}>
+            출고 오류 원인 (2026-12-14~): <b>오매칭</b> = 오클릭·사방넷 매칭이 잘못돼 다른 상품 출고 · <b>물류 오출고</b> = 매칭은 맞는데 창고에서 잘못 보냄 · <b>구성 누락</b> = 일부·사은품이 빠짐
+          </div>
+        )}
         <div className="field" style={{ gridColumn: '1 / -1' }}>
           <label>상세 사유 (고객 문의 내용)</label>
           <textarea value={form.reason_detail} onChange={onInput('reason_detail')} rows="3" />
