@@ -60,7 +60,8 @@ const FILE_FORMATS = [
     // 핀카·하타가 한 파일에 섞여 나옴: 29CM 하타 상품명엔 항상 'HaTA'가 들어감 → 없으면 핀카 (브랜드 선택 칸이 이 시트까지 덮어쓰지 않게, 2026-10-06)
     map: (r) => ({ brand: /hata/i.test(String(r['상품명'] || '')) ? '하타' : '핀카', platform: '29CM', product_name: r['상품명'], rating: num(r['별점']), content: r['리뷰 내용'], when: parseWhen(r['등록일시']), order_no: r['주문번호'] }) },
   { kind: 'review', label: '아임웹 리뷰', headers: ['리뷰작성일', '리뷰본문', '상품명', '리뷰별점'],
-    map: (r) => ({ platform: '아임웹', product_name: r['상품명'], rating: num(r['리뷰별점']), content: r['리뷰본문'], when: parseWhen(r['리뷰작성일']), order_no: r['주문번호'] }) },
+    // 크리마 리뷰ID로 구분: 한 고객이 여러 상품에 같은 문구로 쓴 리뷰도 각각 셈 (2026-12-14, 카페 13건이 1건으로 합쳐졌음)
+    map: (r) => ({ key: r['리뷰ID'] ? 'CR' + String(r['리뷰ID']).trim() : '', platform: '아임웹', product_name: r['상품명'], rating: num(r['리뷰별점']), content: r['리뷰본문'], when: parseWhen(r['리뷰작성일']), order_no: r['주문번호'] }) },
   // 아임웹 리뷰를 게시판 모양으로 받은 파일 (하타) · 작성자·주문자 연락처 등은 읽지 않음
   { kind: 'review', label: '아임웹 리뷰 (게시판형)', headers: ['글번호', '상품명', '글 내용', '작성시각', '평점'],
     map: (r) => ({ key: r['글번호'] ? 'IWR' + r['글번호'] : '', platform: '아임웹', product_name: r['상품명'], rating: num(r['평점']), content: r['글 내용'], when: parseWhen(r['작성시각']), order_no: r['주문번호'] }) },
@@ -320,11 +321,13 @@ function UploadPanel({ configs, onDone, guide }) {
           if (days.length) {
             const existing = await fetchAll(() => db.from(cfg.table).select('id,platform,written_at,content,order_no')
               .gte('written_at', `${days[0]}T00:00:00+09:00`).lte('written_at', `${days[days.length - 1]}T23:59:59+09:00`).order('id'));
-            const seen = new Map(existing.map(e => [`${e.platform}|${dayOf(e.written_at)}|${norm(e.content)}`, e]));
+            // 같은 날·같은 내용 리뷰가 여러 개일 수 있음(한 고객이 여러 상품에 같은 문구) → 이미 있는 개수만큼만 건너뜀
+            const seen = new Map();
+            existing.forEach(e => { const k = `${e.platform}|${dayOf(e.written_at)}|${norm(e.content)}`; if (!seen.has(k)) seen.set(k, []); seen.get(k).push(e); });
             const before = unique.length;
             const fill = [];   // 이미 있는 리뷰인데 주문번호가 비어 있으면 이번 파일의 주문번호로 채움
             unique = unique.filter(r => {
-              const e = norm(r.content) && seen.get(`${r.platform}|${dayOf(r.written_at)}|${norm(r.content)}`);
+              const e = norm(r.content) && seen.get(`${r.platform}|${dayOf(r.written_at)}|${norm(r.content)}`)?.shift();
               if (!e) return true;
               if (!e.order_no && r.order_no) { fill.push({ id: e.id, order_no: r.order_no }); e.order_no = r.order_no; }
               return false;
