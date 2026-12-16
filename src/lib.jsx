@@ -227,24 +227,29 @@ const categoryOptions = (products) => [...[...new Set(products.map(p => p.catego
 const caseProductName = (c, productById) => (c.product_id && productById.get(c.product_id)?.product_name) || c.product_name || '(상품 미입력)';
 
 // VOC 옵션(색상·사이즈) — 49 SQL voc_cases.option_text, 2026-12-16 사용자 요청
-//   주문번호 → 주문 파일(오클릭·사방넷 order_items)의 옵션. 주문에 옵션이 하나면 그것,
-//   여러 개면 VOC 상품명과 겹치는 단어가 가장 많은 줄(동점·0점이면 못 고름 → '')
+//   주문번호 → 주문 파일(오클릭·사방넷 order_items)의 옵션. 주문 상품이 하나이고 옵션도 하나면 그것,
+//   상품이 여러 개면 VOC 상품명과 겹치는 단어가 가장 많은 줄(동점·0점이면 못 고름 → '')
+//   '0 / 0'·'.'처럼 0·기호뿐인 옵션은 빈 값 (오클릭 색상·사이즈 칸이 0인 줄) — 50 SQL 일괄 채우기와 같은 규칙
+const cleanOption = (s) => (String(s || '').replace(/[0\s/.:|-]/g, '') ? String(s).trim() : '');
 async function findOrderOptions(orderNos) {
   const nos = [...new Set(orderNos.map(n => String(n || '').trim()).filter(Boolean))];
   const map = new Map();
   for (let i = 0; i < nos.length; i += 200) {
     const { data, error } = await db.from('order_items').select('order_no,product_name,option_text').in('order_no', nos.slice(i, i + 200));
     if (error) return map;
-    (data || []).filter(r => r.option_text).forEach(r => { if (!map.has(r.order_no)) map.set(r.order_no, []); map.get(r.order_no).push(r); });
+    (data || []).forEach(r => { if (!map.has(r.order_no)) map.set(r.order_no, []); map.get(r.order_no).push({ ...r, option_text: cleanOption(r.option_text) }); });
   }
   return map;
 }
+// 주문 줄들의 옵션 후보 (VOC 창에 '여러 개예요' 안내용)
+const orderOptionList = (lines) => [...new Set((lines || []).map(l => l.option_text).filter(Boolean))];
 function pickOrderOption(lines, productName) {
-  const opts = [...new Set((lines || []).map(l => l.option_text))];
-  if (opts.length <= 1) return opts[0] || '';
+  const opts = orderOptionList(lines);
+  if (!opts.length) return '';
+  if (opts.length === 1 && new Set(lines.map(l => l.product_name)).size === 1) return opts[0];
   const words = (s) => new Set(String(s || '').toLowerCase().split(/[^0-9a-z가-힣]+/).filter(w => w.length >= 2));
   const want = words(productName);
-  const scored = lines.map(l => ({ o: l.option_text, n: [...words(l.product_name)].filter(w => want.has(w)).length })).sort((a, b) => b.n - a.n);
+  const scored = lines.filter(l => l.option_text).map(l => ({ o: l.option_text, n: [...words(l.product_name)].filter(w => want.has(w)).length })).sort((a, b) => b.n - a.n);
   return scored[0].n > 0 && !scored.some(x => x.n === scored[0].n && x.o !== scored[0].o) ? scored[0].o : '';
 }
 // 자동으로 만드는 VOC 줄들에 옵션 채우기 (이미 있으면 그대로). 실패해도 VOC 등록은 계속

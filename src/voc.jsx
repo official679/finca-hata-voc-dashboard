@@ -305,7 +305,7 @@ function VocForm({ initial, onSaved, onCancel }) {
       if (!alive || !lines) return;
       const opt = pickOrderOption(lines, form.product_name);
       if (opt) { setForm(prev => (prev.option_text.trim() ? prev : { ...prev, option_text: opt })); setOptHint('주문 파일에서 찾았어요 · 저장하면 들어가요'); }
-      else setOptHint(`주문에 옵션이 여러 개예요: ${[...new Set(lines.map(l => l.option_text))].join(', ')}`);
+      else if (orderOptionList(lines).length) setOptHint(`주문에 상품·옵션이 여러 개예요: ${orderOptionList(lines).join(', ')} — 맞는 걸 적어 주세요`);
     }, 500);
     return () => { alive = false; clearTimeout(t); };
   }, [form.order_no]);
