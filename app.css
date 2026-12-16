@@ -452,6 +452,7 @@ table.table-nowrap td, table.table-nowrap th { white-space: nowrap; }   /* Ïπ∏Ïù
 .dr-voc .dr-text { white-space: pre-line; line-height: 1.55; font-weight: 400; }
 .dr-voc img { width: 110px; height: 110px; object-fit: cover; border-radius: 6px; display: block; margin: 0 auto; }
 .dr-meta { font-size: 11.5px; color: #6B7280; font-weight: 400; margin-top: 3px; }
+.dr-opt { font-size: 12px; color: #374151; font-weight: 600; margin-top: 2px; }
 .dr-action { margin-top: 12px; background: #FFF8E6; border: 1px solid #F3D48A; border-radius: 8px; padding: 10px 14px; font-size: 13px; line-height: 1.7; }
 .dr-action-title { font-weight: 800; font-size: 14px; margin-bottom: 2px; }
 .dr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }

@@ -72,6 +72,7 @@ function reviewToVocRow(r, note = REVIEW_VOC_NOTE) {
     order_no: r.order_no || null,
     product_id: r.product_id || null,
     product_name: r.product_name,
+    option_text: r.option_text || null,   // 없으면 fillVocOptions가 주문번호로 주문 파일에서 찾음
     voc_type: theme ? THEME_TO_VOC_TYPE[theme] : '기타',
     consult_method: '리뷰',
     status: '접수',
@@ -117,7 +118,7 @@ async function linkReviewsToVoc(reviews, created) {
 
 async function negativeReviewsToVoc(newReviews, products) {
   const src = newReviews.filter(r => r.rating !== null && r.rating <= 3);
-  const rows = src.map(r => withPastVocDone(reviewToVocRow({ ...r, product_id: r.product_id || findReviewProductId(r.product_name, r.brand, products) })));
+  const rows = await fillVocOptions(src.map(r => withPastVocDone(reviewToVocRow({ ...r, product_id: r.product_id || findReviewProductId(r.product_name, r.brand, products) }))));
   if (!rows.length) return null;
   const created = [];
   for (let i = 0; i < rows.length; i += 200) {

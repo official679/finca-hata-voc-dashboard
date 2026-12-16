@@ -251,6 +251,7 @@ async function faultReturnsToVoc(rows, products) {
       order_no: r.order_no || null,
       product_id: findReviewProductId(r.product_name, r.brand, products),
       product_name: r.product_name || '(상품 확인 불가)',
+      option_text: r.option_text || null,   // 반품 파일의 옵션, 없으면 아래 fillVocOptions가 주문 파일에서 찾음
       voc_type: misship ? '오배송/누락' : '품질',
       // 출고 오류 원인 (2026-12-14 사용자): 누락 말이면 '구성 누락', 아니면 '물류 오출고'로 두고 오매칭으로 확인되면 VOC에서 '오매칭'으로 바꾸기
       reason_category: misship ? (/누락|빠졌|빠져|안 ?왔|안 ?와/.test(text) && !/오배송|잘못/.test(text) ? '구성 누락' : '물류 오출고') :/얼룩|이염|오염|물빠짐/.test(text) ? '이염/오염/물빠짐' : /박음질|봉제|실밥/.test(text) ? '박음질불량'
@@ -262,7 +263,7 @@ async function faultReturnsToVoc(rows, products) {
     };
   }).map(withPastVocDone);
   if (!vocRows.length) return null;
-  const { data, error } = await db.from('voc_cases').insert(vocRows).select();
+  const { data, error } = await db.from('voc_cases').insert(await fillVocOptions(vocRows)).select();
   if (error) throw new Error('과실 반품·교환 VOC 등록 실패: ' + error.message);
   return data;
 }

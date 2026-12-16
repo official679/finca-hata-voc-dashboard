@@ -337,7 +337,7 @@ function DailyReportBrand({ brand, rows, vocs, hidden, photos, productById, extr
           <tbody>{groupVocRows(vocs, productById).map(({ c, g, items }, i) => g ? (
             <tr key={'g' + i}>
               <td>{i + 1}</td>
-              <td className="dr-prod">{g.label}<div className="dr-meta">{[...new Set(items.map(x => x.platform).filter(Boolean))].join('·')} · {items.length}건</div></td>
+              <td className="dr-prod">{g.label}{(o => o.length ? <div className="dr-opt">{o.join(', ')}</div> : null)([...new Set(items.map(x => x.option_text).filter(Boolean))].slice(0, 4))}<div className="dr-meta">{[...new Set(items.map(x => x.platform).filter(Boolean))].join('·')} · {items.length}건</div></td>
               <td className="dr-text">{`${items.length}건 묶음\n` + items.slice(0, 2).map(x => x.reason_detail || '').filter(Boolean).join('\n')}</td>
               <td className="dr-text">{g.note}</td>
               <td>{(() => { const p = items.map(x => (x.photos || [])[0]).find(p => p && photos[p]); return p ? <img src={photos[p]} alt="" /> : <span className="dr-meta">-</span>; })()}</td>
@@ -345,7 +345,7 @@ function DailyReportBrand({ brand, rows, vocs, hidden, photos, productById, extr
           ) : (
             <tr key={c.id}>
               <td>{i + 1}</td>
-              <td className="dr-prod">{caseProductName(c, productById)}<div className="dr-meta">{[c.platform, c.reason_category].filter(Boolean).join(' · ')}</div></td>
+              <td className="dr-prod">{caseProductName(c, productById)}{c.option_text && <div className="dr-opt">{c.option_text}</div>}<div className="dr-meta">{[c.platform, c.reason_category].filter(Boolean).join(' · ')}</div></td>
               <td className="dr-text">{c.reason_detail || '-'}</td>
               <td className="dr-text">{[c.handling, c.note].filter(Boolean).join('\n') || c.status}</td>
               <td>{(c.photos || [])[0] && photos[c.photos[0]] ? <img src={photos[c.photos[0]]} alt="" /> : <span className="dr-meta">-</span>}</td>

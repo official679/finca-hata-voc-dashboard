@@ -128,7 +128,7 @@ function ProductSearchInput({ value, onChange, products }) {
 
 const emptyCase = () => ({
   received_date: today(), brand: '핀카', handler: '', platform: '', order_no: '', orderer: '', receiver: '',
-  product_name: '', voc_type: '', consult_method: '', status: '접수', reason_category: '', reason_detail: '',
+  product_name: '', option_text: '', voc_type: '', consult_method: '', status: '접수', reason_category: '', reason_detail: '',
   note: '', action_required: '', photos: [], handling: '', department: '', completed_at: '', category: '', sub_category: '', line_type: '',
 });
 
@@ -228,7 +228,7 @@ function ProcessLog({ log, options, onAdd, onRemove, busy }) {
 // 저장 전에 '창을 연 뒤 다른 사람(또는 Claude)이 먼저 고쳤는지' 확인 (2026-12-07 사용자 요청)
 //   VOC 창은 열 때 내용을 통째로 저장해서, 열어 둔 사이 바뀐 상태·기록이 조용히 덮였음 (리콜로 닫은 VOC가 다시 '확인중'이 됨)
 //   voc_cases에 수정 시각 칸이 없어서, 창을 열 때 값과 지금 DB 값을 칸별로 비교 · issue_id·product_id 연결처럼 창에 없는 칸은 비교 안 함
-const VOC_CONFLICT_KEYS = ['received_date', 'brand', 'handler', 'platform', 'order_no', 'orderer', 'receiver', 'product_name', 'voc_type', 'consult_method',
+const VOC_CONFLICT_KEYS = ['received_date', 'brand', 'handler', 'platform', 'order_no', 'orderer', 'receiver', 'product_name', 'option_text', 'voc_type', 'consult_method',
   'status', 'reason_category', 'reason_detail', 'process_log', 'note', 'action_required', 'handling', 'department', 'completed_at', 'action_done', 'photos'];
 const vocConflictVal = (v) => (v === null || v === undefined || v === '' ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
 // 바뀌었으면 { fresh, keys } (fresh = 지금 DB 행), 아니면 null
@@ -294,6 +294,22 @@ function VocForm({ initial, onSaved, onCancel }) {
   const set = (k) => (v) => setForm(prev => ({ ...prev, [k]: v }));
   const onInput = (k) => (e) => set(k)(e.target.value);
 
+  // 옵션이 비어 있고 주문번호가 있으면 주문 파일(오클릭·사방넷)에서 옵션 찾아 넣기 (2026-12-16) — 저장해야 들어감
+  const [optHint, setOptHint] = useState('');
+  useEffect(() => {
+    const no = form.order_no.trim();
+    if (!no || form.option_text.trim()) return;
+    let alive = true;
+    const t = setTimeout(async () => {
+      const lines = (await findOrderOptions([no])).get(no);
+      if (!alive || !lines) return;
+      const opt = pickOrderOption(lines, form.product_name);
+      if (opt) { setForm(prev => (prev.option_text.trim() ? prev : { ...prev, option_text: opt })); setOptHint('주문 파일에서 찾았어요 · 저장하면 들어가요'); }
+      else setOptHint(`주문에 옵션이 여러 개예요: ${[...new Set(lines.map(l => l.option_text))].join(', ')}`);
+    }, 500);
+    return () => { alive = false; clearTimeout(t); };
+  }, [form.order_no]);
+
   const brandProducts = useMemo(
     () => products.filter(p => p.brand === PRODUCT_BRAND[form.brand]),
     [products, form.brand]);
@@ -336,6 +352,7 @@ function VocForm({ initial, onSaved, onCancel }) {
         receiver: form.receiver.trim() || null,
         product_id: matchedProduct ? matchedProduct.id : null,
         product_name: form.product_name.trim() || null,
+        option_text: form.option_text.trim() || null,
         voc_type: form.voc_type || null,
         consult_method: form.consult_method || null,
         status: form.status || '접수',
@@ -369,7 +386,7 @@ function VocForm({ initial, onSaved, onCancel }) {
       toast(initial ? '✅ VOC 수정 완료' : '✅ VOC 접수 완료');
       newFiles.forEach(f => URL.revokeObjectURL(f.preview));
       if (onSaved) onSaved(data);
-      if (!initial) { setForm(prev => ({ ...emptyCase(), received_date: prev.received_date, brand: prev.brand, handler: prev.handler })); setKeptPhotos([]); setNewFiles([]); setLog([]); }
+      if (!initial) { setForm(prev => ({ ...emptyCase(), received_date: prev.received_date, brand: prev.brand, handler: prev.handler })); setKeptPhotos([]); setNewFiles([]); setLog([]); setOptHint(''); }
     } catch (err) {
       toast('❌ 저장 실패: ' + (err.message || err), 'err');
     } finally {
@@ -413,6 +430,11 @@ function VocForm({ initial, onSaved, onCancel }) {
               : matchedProduct ? `✓ 상품 마스터와 연결됨 (대분류 ${matchedProduct.category || '-'} · 중분류 ${matchedProduct.size_gender || '-'})`
               : '상품 마스터에 없는 이름이에요. 아래 대분류·중분류를 직접 골라 주세요.'}
           </div>
+        </div>
+        <div className="field" style={{ gridColumn: '1 / -1' }}>
+          <label>옵션 (색상 / 사이즈)</label>
+          <input value={form.option_text} onChange={e => { setOptHint(''); set('option_text')(e.target.value); }} placeholder="예: 네이비 / Q" />
+          {optHint && <div className="hint">{optHint}</div>}
         </div>
         {/* 대분류·중분류는 항상 보임: 상품 마스터와 연결되면 상품 분류로 자동(고칠 수 없음), 아니면 직접 고름 */}
         {matchedProduct ? <>
@@ -569,13 +591,13 @@ function VocListPage({ initialFilter }) {
       (!f.reason || (f.reason === REASON_EMPTY ? !c.reason_category : c.reason_category === f.reason)) && (!f.fault || isFault(c.voc_type)) && (!f.category || caseCategory(c, productById) === f.category) &&
       (!f.line || caseLineType(c, productById) === f.line) &&
       (!f.action || (f.action === '__any' ? !!c.action_required : c.action_required === f.action)) &&
-      matchQuery(q, caseProductName(c, productById), c.handler, c.order_no, c.orderer, c.receiver, c.reason_detail, c.note, c.voc_type, c.reason_category));
+      matchQuery(q, caseProductName(c, productById), c.option_text, c.handler, c.order_no, c.orderer, c.receiver, c.reason_detail, c.note, c.voc_type, c.reason_category));
   }, [cases, f, productById, tab]);
   const openCount = useMemo(() => cases.filter(c => OPEN_STATUS.includes(c.status || '접수') && (!f.brand || c.brand === f.brand)).length, [cases, f.brand]);
 
   const exportCsv = () => downloadCsv(`VOC목록_${today()}.csv`,
-    ['접수일', '브랜드', '처리자', '플랫폼', '주문번호', '주문자', '수령자', '상품명', '대분류', '중분류', '추가분류', 'VOC구분', '처리구분', '문의채널', '진행상황', '담당부서', '완료일', '사유카테고리', '상세사유', '처리메모', '후속조치', '사진수'],
-    rows.map(c => [c.received_date, c.brand, c.handler, c.platform, c.order_no, c.orderer, c.receiver, caseProductName(c, productById),
+    ['접수일', '브랜드', '처리자', '플랫폼', '주문번호', '주문자', '수령자', '상품명', '옵션', '대분류', '중분류', '추가분류', 'VOC구분', '처리구분', '문의채널', '진행상황', '담당부서', '완료일', '사유카테고리', '상세사유', '처리메모', '후속조치', '사진수'],
+    rows.map(c => [c.received_date, c.brand, c.handler, c.platform, c.order_no, c.orderer, c.receiver, caseProductName(c, productById), c.option_text,
       caseCategory(c, productById), caseSubCategory(c, productById), caseLineType(c, productById), c.voc_type, c.handling, c.consult_method, c.status, c.department, c.completed_at, c.reason_category, c.reason_detail, c.note, c.action_required, (c.photos || []).length]));
 
   const hasFilter = Object.values(f).some(Boolean);
@@ -677,6 +699,7 @@ function VocListPage({ initialFilter }) {
                     <td style={{ minWidth: 240, maxWidth: 420 }}>
                       <div className="ellipsis" title={caseProductName(c, productById)}>{c.consult_method === '리뷰' && <span className="chip chip-amber" style={{ marginRight: 6 }} title={c.note || '리뷰에서 등록'}>⭐ 리뷰</span>}{caseProductName(c, productById)}</div>
                       <div className="muted" style={{ fontSize: 12, marginTop: 2, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                        {c.option_text && <span className="chip">{c.option_text}</span>}
                         <span>{meta.join(' · ') || '분류 없음'}</span>
                         {caseLineType(c, productById) && <LineTypeChip type={caseLineType(c, productById)} />}
                       </div>

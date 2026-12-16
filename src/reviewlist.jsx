@@ -84,7 +84,8 @@ function ReviewListPage() {
   };
   const toVocOnce = async (r) => {
     const pid = r.product_id || findReviewProductId(r.product_name, r.brand, products);
-    const { data, error } = await db.from('voc_cases').insert(reviewToVocRow({ ...r, product_id: pid, product_name: pid ? productById.get(pid)?.product_name || nameOf(r) : nameOf(r) }, '리뷰 목록에서 등록')).select().single();
+    const [vocRow] = await fillVocOptions([reviewToVocRow({ ...r, product_id: pid, product_name: pid ? productById.get(pid)?.product_name || nameOf(r) : nameOf(r) }, '리뷰 목록에서 등록')]);
+    const { data, error } = await db.from('voc_cases').insert(vocRow).select().single();
     if (error) { toast('❌ VOC 등록 실패: ' + error.message, 'err'); return; }
     setCases(prev => [data, ...prev]);
     const patch = { voc_case_id: data.id, ...(r.check_status ? {} : { check_status: r.rating > negMax ? '체크필요' : '부정' }) };
