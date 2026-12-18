@@ -159,6 +159,11 @@ function guessCategory(name, products) {
   const words = [...new Set(coreName(name).toLowerCase().split(/[\s_/,·&+()-]+/).filter(w => w.length >= 2 && !/^\d+$/.test(w) && !GUESS_SKIP.test(w)))].reverse();
   // 1차 = 대분류+소분류가 모이는 단어 → 발매트 이름 → 2차 = 대분류만 모이는 단어
   for (const withSub of [true, false]) {
+    // 미니어처 베딩 = HM / MB (2026-12-18 사용자: 옛 단품 코드는 마스터에 AC/ET로 남아 80% 규칙에 안 걸림, 키링·인형·콜라보·패키지는 뺌)
+    if (withSub && /미니어처/.test(String(name || '')) && /베딩|베개|이불|매트리스/.test(String(name || '')) && !/키링|인형|퍼글러|산리오|패키지/.test(String(name || ''))) {
+      const mb = products.filter(p => p.category === 'HM' && /^MB\b/.test(subOf(p)));
+      if (mb.length) return { word: '미니어처', n: mb.length, category: 'HM', sub: subOf(mb[0]) };
+    }
     if (!withSub && /발매트|주방매트/.test(String(name || ''))) {
       const mats = products.filter(p => p.category && /^MT\b/.test(subOf(p)));
       if (mats.length >= 2) return { word: '발매트', n: mats.length, category: mats[0].category, sub: subOf(mats[0]) };
