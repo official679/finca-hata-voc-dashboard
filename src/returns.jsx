@@ -241,7 +241,23 @@ async function faultReturnsToVoc(rows, products) {
     const { data } = await db.from('voc_cases').select('order_no').in('order_no', orderNos.slice(i, i + 200));
     (data || []).forEach(v => known.add(v.order_no));
   }
-  const vocRows = src.filter(r => !r.order_no || !known.has(r.order_no)).map(r => {
+  // 같은 파일 안 같은 주문 여러 줄(세트 구성품 등) = VOC 1건 (2026-12-18 사용자: 미니어처 베딩 세트 7줄 → VOC 7건이었음)
+  const groups = new Map();
+  src.filter(r => !r.order_no || !known.has(r.order_no)).forEach((r, i) => {
+    const k = r.order_no || `#${i}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  });
+  const vocRows = [...groups.values()].map(g => {
+    if (g.length === 1) return g[0];
+    const uniq = a => [...new Set(a.filter(Boolean))];
+    const opts = uniq(g.map(r => cleanOption(r.option_text)));
+    const names = uniq(g.map(r => r.product_name));
+    const mis = g.find(r => r.reason_group === '오배송·누락');
+    return { ...(mis || g[0]),
+      product_name: names.length > 1 ? `${names[0]} 외 ${names.length - 1}개` : names[0],
+      option_text: opts.length ? `${g.length}줄: ${opts.join(' · ')}` : null };
+  }).map(r => {
     const misship = r.reason_group === '오배송·누락';
     const text = `${r.reason_raw || ''} ${r.reason_detail || ''}`;
     return {
