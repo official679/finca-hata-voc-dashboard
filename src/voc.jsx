@@ -704,7 +704,8 @@ function VocListPage({ initialFilter }) {
                     <td style={{ minWidth: 240, maxWidth: 420 }}>
                       <div className="ellipsis" title={caseProductName(c, productById)}>{c.consult_method === '리뷰' && <span className="chip chip-amber" style={{ marginRight: 6 }} title={c.note || '리뷰에서 등록'}>⭐ 리뷰</span>}{caseProductName(c, productById)}</div>
                       <div className="muted" style={{ fontSize: 12, marginTop: 2, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                        {c.option_text && <span className="chip">{c.option_text}</span>}
+                        {/* 29CM 옵션은 길어서 옆 '사유' 칸을 덮음 → 칸 너비에서 자르고 전체는 마우스를 올리면 */}
+                        {c.option_text && <span className="chip" title={c.option_text} style={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.option_text}</span>}
                         <span>{meta.join(' · ') || '분류 없음'}</span>
                         {caseLineType(c, productById) && <LineTypeChip type={caseLineType(c, productById)} />}
                       </div>
