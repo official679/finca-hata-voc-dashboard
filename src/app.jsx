@@ -5,7 +5,8 @@
 const HUBS = {
   preorder: { label: '예약배송 관리', icon: '📦', tabs: [['preorder', '📦 예약배송 관리'], ['hold-sheet', '📊 예약배송 상품 현황']] },
   // 보고서(주간·월간)는 분석 탭으로 (2026-12-07, '보고 · 회의' 메뉴 없앰). 보고서 탭에선 위쪽 공용 조건 줄 숨김(주·월은 화면 안에서 고름)
-  analysis: { label: '분석', icon: '📊', tabs: [['report', '📉 VOC 현황'], ['returns', '↩️ 반품·교환'], ['reviews', '💬 리뷰'], ['board', '🔎 게시판'], ['happytalk', '🎧 해피톡'], ['monthly', '📈 보고서 (주간·월간)']] },
+  analysis: { label: '분석', icon: '📊', tabs: [['report', '📉 VOC 현황'], ['returns', '↩️ 반품·교환'], ['reviews', '💬 리뷰'], ['board', '🔎 게시판'], ['happytalk', '🎧 해피톡'], ['monthly', '📈 보고서 (주간·월간)'], ['kpi', '🎯 CX Index']] },
+  // 🎯 CX Index = 숨겼던 KPI 화면을 2027 CX Index로 고쳐 분석 탭으로 (2026-12-21 사용자: 대표님 확정안, 1월부터 매달). 월은 화면 안에서 고름
 };
 // 👀 보기 모드 (대표님·MD용, PC별 기억 localStorage 'viewMode', 2026-10-12): 입력·업로드·예약배송·기준 관리 메뉴를 숨기고
 //   메인의 '오늘 할 일'(팀 아침 루틴)도 숨김. 보안 기능은 아님 — 주소로 들어가면 화면은 그대로 열림, 누구나 다시 끌 수 있음
@@ -36,10 +37,9 @@ const NAV = [
   ] },
   { group: '더보기', more: true, items: [
     // 안 쓰는 화면은 메뉴에서만 숨김 — 데이터·코드는 그대로, 예전 주소로는 열림
-    //   업무 보드 (2026-10-12) · CX 미팅 로그·KPI·팀 캘린더·전사플랜 (2026-12-07 사용자: 안 씀, KPI는 대표님도 안 보심)
+    //   업무 보드 (2026-10-12) · CX 미팅 로그·팀 캘린더·전사플랜 (2026-12-07 사용자: 안 씀). KPI는 2026-12-21 CX Index로 분석 탭에
     { key: 'tasks', label: '업무 보드', icon: '📌', hidden: true },
     { key: 'meetings', label: 'CX 미팅 로그', icon: '📒', hidden: true },
-    { key: 'kpi', label: 'KPI', icon: '🎯', hidden: true },
     { key: 'calendar', label: '팀 캘린더', icon: '📅', hidden: true },
     { key: 'plan', label: '전사플랜', icon: '🗓️', hidden: true },
     // 다른 대시보드는 새 창으로만 연결 (그쪽은 수정하지 않음)
@@ -203,7 +203,7 @@ function Shell({ session }) {
             <button onClick={() => db.auth.signOut()}>로그아웃</button>
           </div>
         </aside>
-        <main className="main">{hub && data.ready && !data.loadError && <HubTabs hub={hub} route={route} go={go} />}{hub === 'analysis' && route !== 'monthly' && data.ready && !data.loadError && <AnalysisBar route={route} go={go} />}{page}</main>
+        <main className="main">{hub && data.ready && !data.loadError && <HubTabs hub={hub} route={route} go={go} />}{hub === 'analysis' && route !== 'monthly' && route !== 'kpi' && data.ready && !data.loadError && <AnalysisBar route={route} go={go} />}{page}</main>
       </div>
     </AppContext.Provider>
   );
