@@ -1,7 +1,7 @@
 // 과실 VOC → 슬랙 글 (Supabase Edge Function 'voc-slack', 2026-12-22 테스트 채널용)
 //   VOC 1건 = 슬랙 글 1개, 사진은 그 글의 댓글. 생산팀 답도 댓글로 → 글 번호(ts)를 voc_slack_posts에 저장(2분기 답글 자동 저장 때 씀)
 //   부르는 법(로그인한 직원만): POST { date: '2026-12-21' }              그날 접수된 과실 VOC, 글만
-//                              POST { items: [{ id: 901, photos: [1] }] } 고른 VOC, 사진은 고른 번호만(1부터)
+//                              POST { items: [{ id: 901, photos: [1] }] } 고른 VOC, 사진은 고른 것만(번호 1부터 또는 저장 경로)
 //     둘 다 기본 = 미리보기(안 보냄). 실제로 보낼 때만 send: true
 //                              POST { sync: true }  슬랙 댓글 → VOC 처리 기록 (대시보드를 열면 자동으로 부름, 슬랙엔 아무것도 안 씀)
 //   비밀값(Supabase > Edge Functions > Secrets, 코드·채팅에 적지 않기): SLACK_BOT_TOKEN, SLACK_CHANNEL_ID,
@@ -15,6 +15,9 @@ const MAX_POSTS = 20;   // 한 번에 너무 많이 올라가는 사고 막기
 // lib.jsx FAULT_TYPES·isFault, dailyreport.jsx HIDE_IN_REPORT와 같은 기준 (바꾸면 같이)
 const FAULT_TYPES = ['품질', '세탁·이염', '내구성'];
 export const isFault = (t: any) => FAULT_TYPES.includes(t) || String(t || '').includes('브랜드과실');
+// 올리는 것 = 과실 + 오매칭(사유 카테고리, 2026-12-22 사용자). 물류 오출고·구성 누락은 안 올림 (voc.jsx canSlack과 같은 기준)
+export const isMismatch = (c: any) => c.reason_category === '오매칭';
+export const canPost = (c: any) => isFault(c.voc_type) || isMismatch(c);
 const HIDE = /럭키\s*플레이트/;
 
 const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -49,20 +52,33 @@ export function shortDetail(raw: any) {
 
 export const productName = (c: any) => c.products?.product_name || c.product_name || '(상품 미입력)';
 
-// 담당표 모양: { prod: '슬랙 팀 ID', me: '확인용 사람 ID', md: { '핀카 HM': ['사람 ID'], '하타 *': [...] }, names: { '사람 ID': '이름' } }
-//   찾는 순서 = '브랜드 대분류' → '브랜드 *' → 없으면 me. 생산팀은 과실이라 늘 태그
+// 담당표 모양: { prod: '생산팀 슬랙 팀 ID', sales: '세일즈팀 슬랙 팀 ID', me: '확인용 사람 ID', md: { '핀카 HM': ['사람 ID'], '하타 *': [...] }, names: { '사람 ID': '이름' } }
+//   찾는 순서 = '브랜드 대분류' → '브랜드 *' → 없으면 me. 과실은 생산팀도 늘 태그
+//   오매칭 = 세일즈팀만 (매칭을 고치는 팀). 콜라보(CO)는 전체 담당이 없음 → 상품 이름으로 키친·웨어·홈 MD를 찾음 (2026-12-22 사용자)
 //   live가 아니면 담당자는 이름 글자로만, 진짜 태그는 me 한 명만 (테스트 채널)
 export function parseOwners(raw: any) {
   if (!raw) return null;
   let o: any;
   try { o = JSON.parse(raw); } catch { throw new Error('SLACK_OWNERS 모양이 잘못됐어요 (JSON 확인)'); }
   const user = (x: any) => typeof x === 'string' && /^[UW][A-Z0-9]+$/.test(x);
-  if (!user(o?.me) || !/^S[A-Z0-9]+$/.test(o?.prod || '') || !o.md || !Object.values(o.md).every((a: any) => Array.isArray(a) && a.length && a.every(user))) throw new Error('SLACK_OWNERS 모양이 잘못됐어요 (ID 확인)');
+  if (!user(o?.me) || !/^S[A-Z0-9]+$/.test(o?.prod || '') || (o.sales !== undefined && !/^S[A-Z0-9]+$/.test(o.sales)) || !o.md || !Object.values(o.md).every((a: any) => Array.isArray(a) && a.length && a.every(user))) throw new Error('SLACK_OWNERS 모양이 잘못됐어요 (ID 확인)');
   return o;
+}
+export function collabCategory(name: any) {
+  const n = String(name || '');
+  if (/머그|컵|접시|그릇|앞치마|키친/.test(n)) return 'KC';
+  if (/파자마|티셔츠|셔츠|팬츠|쇼츠|로브|가운/.test(n)) return 'WR';
+  if (/베딩|이불|베개|패드|타월|러그/.test(n)) return 'HM';
+  return 'CO';
 }
 export function ownerLine(c: any, owners: any, live: boolean) {
   if (!owners) return '';
-  const category = c.products?.category || c.category || '';
+  if (isMismatch(c)) {
+    if (live) return owners.sales ? `<!subteam^${owners.sales}>` : `<@${owners.me}>`;
+    return `<@${owners.me}> (테스트: 원래는 ${owners.sales ? '세일즈팀' : '담당 팀 없음'} 태그)`;
+  }
+  const raw = c.products?.category || c.category || '';
+  const category = raw === 'CO' ? collabCategory(productName(c)) : raw;
   const md: string[] | undefined = owners.md[`${c.brand} ${category}`] || owners.md[`${c.brand} *`];
   if (live) return `${(md || [owners.me]).map(id => `<@${id}>`).join(' ')} <!subteam^${owners.prod}>`;
   const who = md ? md.map(id => owners.names?.[id] || '이름 없음').join('·') : '담당 MD 없음';
@@ -125,7 +141,7 @@ export function parseRequest(b: any): any {
   if (!Array.isArray(b?.items) || !b.items.length) throw new Error('date 또는 items가 필요해요');
   const items = b.items.map((x: any) => ({ id: x?.id, photos: x?.photos ?? [] }));
   const posInt = (n: any) => Number.isInteger(n) && n > 0;
-  if (items.some((x: any) => !posInt(x.id) || !Array.isArray(x.photos) || !x.photos.every(posInt))) throw new Error('items 모양: [{ id: 901, photos: [1] }]');
+  if (items.some((x: any) => !posInt(x.id) || !Array.isArray(x.photos) || !x.photos.every((n: any) => posInt(n) || (typeof n === 'string' && n)))) throw new Error('items 모양: [{ id: 901, photos: [1] }]');
   if (new Set(items.map((x: any) => x.id)).size !== items.length) throw new Error('같은 VOC가 두 번 들어 있어요');
   return { date: null, items, send: b.send === true };
 }
@@ -158,19 +174,23 @@ export async function run(req: any, env: any, userToken: string, f: typeof fetch
 
   const results: any[] = [];
   let targets = rows;
-  if (req.date) targets = rows.filter(c => isFault(c.voc_type) && !HIDE.test(productName(c)));
+  if (req.date) targets = rows.filter(c => canPost(c) && !HIDE.test(productName(c)));
   else {
     for (const x of req.items) if (!rows.some(c => c.id === x.id)) results.push({ id: x.id, result: '없는 VOC' });
-    targets = rows.filter(c => { if (isFault(c.voc_type)) return true; results.push({ id: c.id, result: '과실 아님' }); return false; });
+    targets = rows.filter(c => { if (canPost(c)) return true; results.push({ id: c.id, result: '과실 아님' }); return false; });
   }
   if (targets.length > MAX_POSTS) throw new Error(`한 번에 ${MAX_POSTS}건까지만 보내요 (지금 ${targets.length}건)`);
 
   for (const c of targets) {
     const text = buildText(c, owners, live);
-    const pick: number[] = req.items?.find((x: any) => x.id === c.id)?.photos || [];
     const all: string[] = c.photos || [];
-    if (pick.some(n => n > all.length)) { results.push({ id: c.id, result: '없는 사진 번호', photo_count: all.length }); continue; }
-    if (!req.send) { results.push({ id: c.id, result: '미리보기', text, photos: pick, photo_count: all.length }); continue; }
+    // 화면은 경로로 보냄: 고르는 사이 사진 순서가 바뀌어도 다른 사진(송장)이 올라가지 않게
+    const pick: number[] = (req.items?.find((x: any) => x.id === c.id)?.photos || []).map((x: any) => (typeof x === 'string' ? all.indexOf(x) + 1 : x));
+    if (pick.some(n => n < 1 || n > all.length)) { results.push({ id: c.id, result: '없는 사진 번호', photo_count: all.length }); continue; }
+    if (!req.send) {
+      const old = channel ? must(await rest(`voc_slack_posts?select=voc_id&voc_id=eq.${c.id}&channel=eq.${encodeURIComponent(channel)}`), '보낸 기록 읽기') : [];
+      results.push({ id: c.id, result: old.length ? '이미 보냄' : '미리보기', text, photos: pick, photo_count: all.length }); continue;
+    }
 
     // 보내기 전에 자리부터 잡기: 두 번 눌러도 같은 채널에 글이 2개 생기지 않음
     const claim = await rest('voc_slack_posts', { method: 'POST', body: JSON.stringify({ voc_id: c.id, channel }) });

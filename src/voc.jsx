@@ -495,6 +495,10 @@ function VocForm({ initial, onSaved, onCancel }) {
           </label>
           <ProcessLog log={log} options={codeOptions('department')} onAdd={addLog} onRemove={removeLog} busy={logBusy} />
         </div>
+        {initial && canSlack(initial) && <div className="field" style={{ gridColumn: '1 / -1' }}>
+          <label>💬 슬랙 공유 <span className="muted" style={{ fontWeight: 400 }}>(저장된 내용으로 올라가요 · 고친 게 있으면 저장 먼저)</span></label>
+          <VocSlackPost key={initial.id} vocCase={initial} />
+        </div>}
         {initial && <div className="field" style={{ gridColumn: '1 / -1' }}>
           <label>🔧 개선 이슈 <span className="muted" style={{ fontWeight: 400 }}>(원인을 고쳐야 할 때 · 여러 VOC를 한 이슈로 묶어 부서별로 팔로업)</span></label>
           <VocIssueLink vocCase={initial} productName={form.product_name} />
@@ -527,6 +531,66 @@ function VocEntryPage() {
 async function copyVocLink(hash, toast, label) {
   const url = `${location.origin}${location.pathname}${hash}`;
   try { await navigator.clipboard.writeText(url); toast(`🔗 ${label} 링크를 복사했어요`); } catch { toast('❌ 복사하지 못했어요', 'err'); }
+}
+
+// 💬 슬랙에 올리기 (2026-12-22, 테스트 기간 = 버튼으로): 과실·오매칭 VOC만. 글·태그는 서버 함수 voc-slack이 만듦
+//   사진은 처음엔 하나도 안 골라짐: 송장(이름·주소)이 찍힌 사진은 사람이 보고 빼야 해서. 저장된 내용으로 올라감
+const canSlack = (c) => isFault(c.voc_type) || c.reason_category === '오매칭';   // voc-slack canPost와 같은 기준
+async function callVocSlack(body) {
+  const { data, error } = await db.functions.invoke('voc-slack', { body });
+  if (!error) return data;
+  let why = error.message;
+  try { why = (await error.context.json()).error || why; } catch { /* 응답 글이 없으면 기본 문구 */ }
+  throw new Error(why);
+}
+const slackPlain = (t) => String(t || '').replace(/<@[^>]*>/g, '@담당자').replace(/<!subteam[^>]*>/g, '@팀').replace(/<[^|>]*\|([^>]*)>/g, '🔗 $1')
+  .replace(/[*_]/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
+function VocSlackPost({ vocCase }) {
+  const toast = useToast();
+  const [view, setView] = useState(null);      // 미리보기 결과
+  const [picked, setPicked] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [zoom, setZoom] = useState(null);
+  const photos = vocCase.photos || [];
+  const urls = usePhotoUrls(view ? photos : []);
+  const call = async (send) => {
+    setBusy(true);
+    try {
+      const res = (await callVocSlack({ items: [{ id: vocCase.id, photos: send ? picked : [] }], ...(send ? { send: true } : {}) })).results[0];
+      if (!send) { setPicked([]); setView(res); return; }
+      if (res.result !== '보냄' && res.result !== '이미 보냄') throw new Error(`${res.result}${res.error ? ' · ' + res.error : ''}`);
+      setView({ ...res, result: '이미 보냄' });
+      if (res.photo_errors) toast(`⚠️ 글은 올렸는데 사진 ${res.photo_errors.length}장이 안 올라갔어요`, 'err');
+      else toast(res.result === '보냄' ? '✅ 슬랙에 올렸어요' : '이미 슬랙에 올린 VOC예요');
+    } catch (e) { toast('❌ 슬랙: ' + (e.message || e), 'err'); }
+    finally { setBusy(false); }
+  };
+  if (!view) return <button type="button" className="btn btn-sm" disabled={busy} onClick={() => call(false)}>{busy ? '불러오는 중...' : '💬 슬랙에 올리기'}</button>;
+  if (view.result === '이미 보냄') return <div className="hint">✅ 슬랙에 올린 VOC예요 · 댓글은 처리 기록에 자동으로 붙어요</div>;
+  if (view.result !== '미리보기') return <div className="hint">올릴 수 없어요: {view.result}</div>;
+  const toggle = (p) => setPicked(prev => (prev.includes(p) ? prev.filter(x => x !== p) : [...prev, p]));
+  return (
+    <div className="slack-post">
+      <div className="slack-text">{slackPlain(view.text)}</div>
+      {photos.length > 0 && <>
+        <div className="hint">⚠️ <b>송장·이름·주소가 보이는 사진은 고르지 마세요</b> · 사진을 누르면 크게 보여요</div>
+        <div className="photos">
+          {photos.map((p, i) => (
+            <label key={p} className="slack-photo">
+              <div className="photo">{urls[p] && <img src={urls[p]} alt="" onClick={e => { e.preventDefault(); setZoom(urls[p]); }} />}</div>
+              <span><input type="checkbox" checked={picked.includes(p)} onChange={() => toggle(p)} /> {i + 1}번</span>
+            </label>
+          ))}
+        </div>
+      </>}
+      <div className="slack-actions">
+        <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => call(true)}>{busy ? '올리는 중...' : `올리기 (사진 ${picked.length}장)`}</button>
+        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setView(null)}>취소</button>
+      </div>
+      <Lightbox src={zoom} list={photos.map(p => urls[p]).filter(Boolean)} onClose={() => setZoom(null)} />
+    </div>
+  );
 }
 
 function VocEditPanel({ vocCase, onClose }) {

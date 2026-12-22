@@ -18,6 +18,7 @@ function fake(rows, { slackFail, slackThrow, photoFail } = {}) {
       return res(200, rows.filter(r => (ids ? ids.includes(r.id) : r.received_date === date)));
     }
     if (url.includes('/rest/v1/voc_slack_posts')) {
+      if (m === 'GET') { const id = Number(url.match(/voc_id=eq\.(\d+)/)[1]); return res(200, posts.has(id) ? [{ voc_id: id }] : []); }
       if (m === 'POST') { const b = JSON.parse(init.body); if (posts.has(b.voc_id)) return res(409, {}); posts.set(b.voc_id, null); return res(201); }
       const id = Number(url.match(/voc_id=eq\.(\d+)/)[1]);
       if (m === 'DELETE') posts.delete(id); else posts.set(id, JSON.parse(init.body).ts);
@@ -96,7 +97,7 @@ test('담당자: 테스트는 나만 태그, 이름은 글자로', () => {
 test('담당자: 진짜로 켜면 MD + 생산팀, 상품 마스터 분류 먼저', () => {
   assert.equal(ownerLine(voc(1, { category: 'KC', products: { category: 'HM' } }), owners, true), '<@UA> <@UB> <!subteam^SPROD>');
   assert.equal(ownerLine(voc(1, { brand: '하타', category: 'SW' }), owners, true), '<@UC> <!subteam^SPROD>');
-  assert.equal(ownerLine(voc(1, { category: 'CO' }), owners, true), '<@UME> <!subteam^SPROD>');
+  assert.equal(ownerLine(voc(1, { category: 'CO', product_name: '키링' }), owners, true), '<@UME> <!subteam^SPROD>');
 });
 test('담당표가 없으면 태그 없이, 잘못되면 보내기 전에 멈춤', async () => {
   assert.ok(buildText(voc(1)).startsWith('🚨')); assert.equal(parseOwners(''), null);
@@ -104,6 +105,28 @@ test('담당표가 없으면 태그 없이, 잘못되면 보내기 전에 멈춤
   const w = fake([voc(1)]); await assert.rejects(run(parseRequest({ items: [{ id: 1 }], send: true }), { ...env, SLACK_OWNERS: '{' }, 'user', w.f)); assert.equal(w.slackCalls().length, 0);
   const w2 = fake([voc(1, { category: 'HM' })]); await run(parseRequest({ items: [{ id: 1 }], send: true }), { ...env, SLACK_OWNERS: JSON.stringify(owners) }, 'user', w2.f);
   const sent = JSON.parse(w2.slackCalls()[0].init.body).text; assert.ok(sent.includes('<@UME>') && !sent.includes('SPROD'));
+});
+
+test('담당자: 오매칭은 세일즈팀만, 콜라보는 상품 이름으로 MD', () => {
+  const o = parseOwners(JSON.stringify({ me: 'UME', prod: 'SPROD', sales: 'SSALES', md: { '핀카 KC': ['UK'], '핀카 WR': ['UW'], '핀카 HM': ['UH'] }, names: { UW: '웨어담당' } }));
+  assert.equal(ownerLine(voc(1, { voc_type: '오배송/누락', reason_category: '오매칭', category: 'HM' }), o, true), '<!subteam^SSALES>');
+  const t = ownerLine(voc(1, { reason_category: '오매칭' }), o, false); assert.ok(t.includes('세일즈팀') && !t.includes('SSALES'));
+  const co = (n) => ownerLine(voc(1, { products: { category: 'CO', product_name: '산리오캐릭터즈♥핀카 ' + n } }), o, true).split(' ')[0];
+  assert.deepEqual(['머그컵_초코캣', '클래식 파자마_챠미키티', '미니어처 베딩 세트', '키링'].map(co), ['<@UK>', '<@UW>', '<@UH>', '<@UME>']);
+  assert.throws(() => parseOwners(JSON.stringify({ ...o, sales: '세일즈팀' })));
+});
+test('오매칭은 올라가고 물류 오출고·구성 누락은 안 올라감', async () => {
+  const m = (id, r) => voc(id, { voc_type: '오배송/누락', reason_category: r });
+  const w = fake([m(1, '오매칭'), m(2, '물류 오출고'), m(3, '구성 누락')]);
+  assert.deepEqual((await go(w, { items: [{ id: 1 }, { id: 2 }, { id: 3 }] })).results.map(x => [x.id, x.result]).sort(), [[1, '미리보기'], [2, '과실 아님'], [3, '과실 아님']]);
+  assert.deepEqual((await go(w, { date: '2026-12-21' })).results.map(x => x.id), [1]);
+});
+test('사진을 경로로 고르면 그 사진만, 없어진 사진이면 안 보냄, 올린 글은 미리보기에서 알려 줌', async () => {
+  const w = fake([voc(1), voc(2)]);
+  assert.equal((await go(w, { items: [{ id: 1, photos: ['2026-12/b.jpg'] }], send: true })).results[0].photos, 1);
+  assert.deepEqual(w.calls.filter(c => c.url.includes('/storage/')).map(c => c.url.slice(-5)), ['b.jpg']);
+  assert.equal((await go(w, { items: [{ id: 1 }] })).results[0].result, '이미 보냄');
+  assert.equal((await go(w, { items: [{ id: 2, photos: ['2026-12/x.jpg'] }], send: true })).results[0].result, '없는 사진 번호'); assert.ok(!w.posts.has(2));
 });
 
 // ---------- 댓글 가져오기 ----------
