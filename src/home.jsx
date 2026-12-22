@@ -151,7 +151,8 @@ function HomePage() {
   //   ①~③은 보고일(평일·공휴일 아님)에만. 데일리 리포트는 핀카·하타를 한 장에 같이 만듦
   const todayISO = today();
   const reportDay = isReportDay(parseDate(todayISO));
-  const savedToday = daily.some(r => r.report_date === todayISO && r.brand === brand);
+  // '브랜드 전체' 줄은 전화 파일을 올리기만 해도 생김 → 판매처 줄이 있어야 저장한 것 (2026-12-22)
+  const savedToday = daily.some(r => r.report_date === todayISO && r.brand === brand && r.platform !== BRAND_TOTAL);
   const mark = (ok) => (ok ? '✓' : '–');
   const n = (v) => (v === null || v === undefined ? null : v < 0 ? '-' : v);
   const steps = [

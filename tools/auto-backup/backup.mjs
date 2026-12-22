@@ -13,6 +13,9 @@ const TABLES = [
   ['order_items', '주문'], ['order_monthly', '주문요약'], ['return_items', '반품교환'], ['preorder_products', '예약상품'], ['preorder_lines', '예약주문'], ['preorder_uploads', '예약업로드기록'],
   ['meetings', '회의록'], ['meeting_items', '논의사항'], ['tasks', '업무'], ['task_comments', '업무댓글'],
   ['manuals', '업무매뉴얼'], ['cx_guides', '응대주의사항'], ['code_items', '기준목록'], ['products', '상품마스터'],
+  // 2026-12-22 추가 (그동안 빠져 있던 표 5개). 세 번째 값 = 줄 세우는 칸: id 칸이 없는 표만 적음 (안 적으면 id)
+  ['team_events', '팀일정'], ['voc_issues', '개선이슈'], ['happytalk_items', '해피톡'],
+  ['preorder_memos', '예약메모', ['order_key']], ['voc_slack_posts', '슬랙기록', ['voc_id', 'channel']],
 ];
 const README = `CX 대시보드 자동 백업 (매주 자동)
 
@@ -44,10 +47,11 @@ async function login() {
   return { apikey: KEY, Authorization: `Bearer ${j.access_token}` };
 }
 
-async function fetchTable(h, table) {
+async function fetchTable(h, table, keys = ['id']) {
   const rows = [];
+  const order = keys.map(k => `${k}.asc`).join(',');
   for (let offset = 0; ; offset += 1000) {
-    const r = await fetch(`${URL_}/rest/v1/${table}?select=*&order=id.asc&limit=1000&offset=${offset}`, { headers: h });
+    const r = await fetch(`${URL_}/rest/v1/${table}?select=*&order=${order}&limit=1000&offset=${offset}`, { headers: h });
     if (r.status === 404) return null;   // 없는 표는 건너뜀
     if (!r.ok) throw new Error(`${table} 받기 실패 (${r.status}) ${await r.text()}`);
     const page = await r.json();
@@ -90,8 +94,8 @@ async function backup(outDir) {
   const raw = path.join(outDir, '복구용_원본');
   fs.mkdirSync(raw, { recursive: true });
   const data = {}, summary = [];
-  for (const [table, sheet] of TABLES) {
-    const rows = await fetchTable(h, table);
+  for (const [table, sheet, keys] of TABLES) {
+    const rows = await fetchTable(h, table, keys);
     if (!rows) { summary.push(`${sheet}(${table}) 없음`); continue; }
     data[table] = rows;
     if (rows.length) fs.writeFileSync(path.join(raw, `${sheet}_${table}.csv`), rowsToCsv(rows), 'utf8');

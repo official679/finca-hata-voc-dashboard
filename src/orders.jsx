@@ -144,6 +144,9 @@ const BACKUP_TABLES = [
   ['order_items', '주문'], ['order_monthly', '주문요약'], ['return_items', '반품교환'], ['preorder_products', '예약상품'], ['preorder_lines', '예약주문'], ['preorder_uploads', '예약업로드기록'],
   ['meetings', '회의록'], ['meeting_items', '논의사항'], ['tasks', '업무'], ['task_comments', '업무댓글'],
   ['manuals', '업무매뉴얼'], ['cx_guides', '응대주의사항'], ['code_items', '기준목록'], ['products', '상품마스터'],
+  // 2026-12-22 추가 (그동안 빠져 있던 표 5개). 세 번째 값 = 줄 세우는 칸: id 칸이 없는 표만 적음 (안 적으면 id)
+  ['team_events', '팀일정'], ['voc_issues', '개선이슈'], ['happytalk_items', '해피톡'],
+  ['preorder_memos', '예약메모', ['order_key']], ['voc_slack_posts', '슬랙기록', ['voc_id', 'channel']],
 ];
 const lastBackupOf = (codes) => ((codes || []).find(c => c.group_key === 'backup_log') || {}).label || '';
 
@@ -152,9 +155,9 @@ const lastBackupOf = (codes) => ((codes || []).find(c => c.group_key === 'backup
 //   → 표마다 CSV (크기 한도 없음 · 긴 글도 안 잘림 · Supabase 표 화면 'Import data from CSV'로 바로 다시 넣을 수 있음)
 async function fetchBackupTables(setBusy) {
   const counts = [], data = {};
-  for (const [table, sheet] of BACKUP_TABLES) {
+  for (const [table, sheet, keys = ['id']] of BACKUP_TABLES) {
     setBusy(`${sheet} 받는 중...`);
-    try { data[table] = await fetchAll(() => db.from(table).select('*').order('id')); } catch { continue; }   // 없는 표는 건너뜀
+    try { data[table] = await fetchAll(() => keys.reduce((q, k) => q.order(k), db.from(table).select('*'))); } catch { continue; }   // 없는 표는 건너뜀
     counts.push(`${sheet} ${data[table].length}`);
   }
   return { counts, data };

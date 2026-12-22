@@ -258,7 +258,7 @@ function DailyEntryPage() {
     setDirtyBy({});
   }, [daily, date, platformsKey]);
 
-  const exists = daily && daily.some(r => r.report_date === date && r.brand === brand);
+  const exists = daily && daily.some(r => r.report_date === date && r.brand === brand && r.platform !== BRAND_TOTAL);   // 전화 파일만 올린 날은 '새로 입력'
   const setVal = (p, f) => (n) => {
     setVals(prev => ({ ...prev, [brand]: { ...prev[brand], [p]: withAutoTotals({ ...(prev[brand] || {})[p], [f]: n }) } }));
     setDirtyBy(d => ({ ...d, [brand]: true }));
