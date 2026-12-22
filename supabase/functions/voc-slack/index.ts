@@ -3,7 +3,8 @@
 //   부르는 법(로그인한 직원만): POST { date: '2026-12-21' }              그날 접수된 과실 VOC, 글만
 //                              POST { items: [{ id: 901, photos: [1] }] } 고른 VOC, 사진은 고른 것만(번호 1부터 또는 저장 경로)
 //     둘 다 기본 = 미리보기(안 보냄). 실제로 보낼 때만 send: true
-//                              POST { sync: true }  슬랙 댓글 → VOC 처리 기록 (대시보드를 열면 자동으로 부름, 슬랙엔 아무것도 안 씀)
+//                              POST { sync: true }  슬랙 댓글 → VOC 처리 기록 (대시보드를 열면 자동으로 부름)
+//                              + 올린 지 7일이 지나도 안 끝난 VOC는 그 글에 재알림 댓글 한 번
 //   비밀값(Supabase > Edge Functions > Secrets, 코드·채팅에 적지 않기): SLACK_BOT_TOKEN, SLACK_CHANNEL_ID,
 //     SLACK_OWNERS(담당표 JSON, 저장소가 공개라 이름은 여기에 안 적음), SLACK_TAG_LIVE('on'일 때만 담당자·생산팀에 진짜 알림)
 //   개인정보: 주문자·수령자·주문번호·처리 기록은 안 보냄. 사유 글은 이름·전화·이메일·동호수를 가림.
@@ -234,6 +235,39 @@ export async function run(req: any, env: any, userToken: string, f: typeof fetch
 }
 
 const SYNC_DAYS = 45;   // 이보다 오래된 글의 댓글은 안 봄
+// 재알림 (2026-12-22 사용자): 올린 지 7일 + 진행상황이 아직 '접수·확인중'(home.jsx 처리할 것과 같은 기준) → 원래 글의 댓글로 한 번만
+const REMIND_DAYS = 7, MAX_REMIND = 20;
+const OPEN_STATUS = ['접수', '확인중'];
+export function remindText(c: any, answered: boolean, owners: any, live: boolean) {
+  return [ownerLine(c, owners, live), `⏰ *올린 지 ${REMIND_DAYS}일이 지났어요.* ${answered ? '처리가 끝났는지 확인해 주세요.' : '아직 답이 없어요. 확인한 내용을 댓글로 남겨 주세요.'}`,
+    `_끝난 건이면 <${SITE}/#/voc-list?id=${c.id}|대시보드>에서 진행상황을 '처리완료'로 바꿔 주세요._`].filter(Boolean).join('\n');
+}
+async function remind({ env, channel, rest, must, slack, posts, messages, problems }: any) {
+  const before = Date.now() / 1000 - REMIND_DAYS * 86400;
+  const byTs = new Map(messages.map((m: any) => [m.ts, m]));   // 슬랙에서 지운 글은 여기 없음 → 재알림 안 함
+  const due = posts.filter((p: any) => !p.reminded_at && Number(p.ts) <= before && byTs.has(p.ts));
+  if (!due.length) return 0;
+  const owners = parseOwners(env.SLACK_OWNERS), live = env.SLACK_TAG_LIVE === 'on';
+  const rows: any[] = must(await rest(`voc_cases?select=id,brand,product_name,voc_type,reason_category,status,category,products(product_name,category)&id=in.(${due.map((p: any) => p.voc_id).join(',')})`), '재알림 VOC 읽기');
+  let sent = 0;
+  for (const p of due) {
+    const c = rows.find(x => x.id === p.voc_id);
+    if (!c || !OPEN_STATUS.includes(c.status) || !canPost(c)) continue;
+    if (sent >= MAX_REMIND) break;
+    try {
+      const mine = `voc_slack_posts?voc_id=eq.${c.id}&channel=eq.${encodeURIComponent(channel)}`;
+      // 먼저 표시부터: 여러 명이 동시에 열어도 표시에 성공한 한 명만 보냄
+      const won: any[] = must(await rest(`${mine}&reminded_at=is.null&select=voc_id`, { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ reminded_at: new Date().toISOString() }) }), '재알림 표시');
+      if (!won.length) continue;
+      const m: any = byTs.get(p.ts), answered = (m.reply_users || []).some((u: string) => u !== m.user);
+      const res = await slack('chat.postMessage', { channel, thread_ts: p.ts, text: remindText(c, answered, owners, live), unfurl_links: false, unfurl_media: false });
+      if (res.ok) { sent++; continue; }
+      await rest(mine, { method: 'PATCH', body: JSON.stringify({ reminded_at: null }) });   // 슬랙이 거절 = 확실히 안 감 → 다음에 다시
+      problems.push(`VOC ${c.id} 재알림: ${res.error}`);
+    } catch (e: any) { problems.push(`VOC ${p.voc_id} 재알림: ${e.message}`); }   // 갔는지 모르면 표시를 남겨 두 번 안 가게
+  }
+  return sent;
+}
 async function syncReplies({ env, channel, rest, must, slack }: any) {
   if (!channel || !env.SLACK_BOT_TOKEN) throw new Error('SLACK_BOT_TOKEN·SLACK_CHANNEL_ID가 아직 없어요 (Secrets 확인)');
   const get = async (method: string, params: any) => {
@@ -247,20 +281,20 @@ async function syncReplies({ env, channel, rest, must, slack }: any) {
     return out;
   };
   const oldest = String(Math.floor(Date.now() / 1000) - SYNC_DAYS * 86400);
-  const posts: any[] = must(await rest(`voc_slack_posts?select=voc_id,ts,last_reply_ts&channel=eq.${encodeURIComponent(channel)}&ts=gte.${oldest}`), '보낸 기록 읽기');
+  const posts: any[] = must(await rest(`voc_slack_posts?select=voc_id,ts,last_reply_ts,reminded_at&channel=eq.${encodeURIComponent(channel)}&ts=gte.${oldest}`), '보낸 기록 읽기');
   const byTs = new Map(posts.map(p => [p.ts, p]));
   // 채널 글 목록 한 번으로 새 댓글이 달린 글만 고름
-  const threads = byTs.size ? (await pages('conversations.history', { channel, oldest })).filter((m: any) => byTs.has(m.ts) && m.latest_reply && m.latest_reply > (byTs.get(m.ts).last_reply_ts || '')) : [];
-  if (!threads.length) return { added: 0, voc_ids: [] };
+  const messages = byTs.size ? await pages('conversations.history', { channel, oldest }) : [];
+  const threads = messages.filter((m: any) => byTs.has(m.ts) && m.latest_reply && m.latest_reply > (byTs.get(m.ts).last_reply_ts || ''));
 
-  const options: string[] = must(await rest('code_items?select=label&group_key=eq.department&order=sort_order,id'), '담당 부서 읽기').map((x: any) => x.label);
+  let added = 0; const voc_ids: number[] = [], problems: string[] = [];
+  const options: string[] = !threads.length ? [] : must(await rest('code_items?select=label&group_key=eq.department&order=sort_order,id'), '담당 부서 읽기').map((x: any) => x.label);
   const people = new Map<string, any>();
   const person = async (id: string) => {
     if (!people.has(id)) { const u = (await get('users.info', { user: id })).user; people.set(id, whoIs(u.profile?.display_name || u.profile?.real_name || u.name, options)); }
     return people.get(id);
   };
 
-  let added = 0; const voc_ids: number[] = [], problems: string[] = [];
   for (const t of threads) {
     const post = byTs.get(t.ts), since = post.last_reply_ts || '';
     try {
@@ -285,7 +319,10 @@ async function syncReplies({ env, channel, rest, must, slack }: any) {
       if (ok === true && entries.length) { added += entries.length; voc_ids.push(c.id); }
     } catch (e: any) { problems.push(`VOC ${post.voc_id}: ${e.message}`); }   // 한 건이 안 돼도 나머지는 계속
   }
-  return { added, voc_ids, ...(problems.length ? { problems } : {}) };
+  let reminded = 0;
+  try { reminded = await remind({ env, channel, rest, must, slack, posts, messages, problems }); }
+  catch (e: any) { problems.push(`재알림: ${e.message}`); }   // 재알림이 안 돼도 가져온 댓글은 그대로 알려 줌
+  return { added, voc_ids, ...(reminded ? { reminded } : {}), ...(problems.length ? { problems } : {}) };
 }
 
 const D = (globalThis as any).Deno;

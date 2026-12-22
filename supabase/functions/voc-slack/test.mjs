@@ -175,3 +175,43 @@ test('댓글: 그사이 누가 고쳤으면 안 붙이고, 권한 없으면 오�
   await assert.rejects(sync(fakeSync({ replies: [{ ts: T(2) }], scope: false })), /groups:history/);
   assert.throws(() => parseRequest({ sync: true, send: true }));
 });
+
+// ---------- 7일 재알림 ----------
+function fakeRemind({ days = 8, status = '접수', marked = null, users = ['UBOT'], gone = false, slackFail, slackThrow, c = {} } = {}) {
+  const ts = `${now - days * day}.000100`, post = { voc_id: 1, ts, last_reply_ts: `${now}.0`, reminded_at: marked }, sent = [];
+  const f = async (url, init = {}) => {
+    const res = (b) => new Response(JSON.stringify(b), { status: 200 });
+    if (url.includes('voc_slack_posts?') && init.method === 'PATCH') {
+      if (url.includes('reminded_at=is.null') && post.reminded_at) return res([]);
+      post.reminded_at = JSON.parse(init.body).reminded_at; return res([{ voc_id: 1 }]);
+    }
+    if (url.includes('voc_slack_posts?')) return res([{ ...post }]);
+    if (url.includes('voc_cases')) return res([voc(1, { status, category: 'HM', ...c })]);
+    if (url.endsWith('conversations.history')) return res({ ok: true, messages: gone ? [] : [{ ts, user: 'UBOT', reply_users: users, latest_reply: `${now - 60}.0` }] });
+    if (url.endsWith('chat.postMessage')) { if (slackThrow) throw new Error('timeout'); if (slackFail) return res({ ok: false, error: 'ratelimited' }); sent.push(JSON.parse(init.body)); return res({ ok: true, ts: '9.9' }); }
+    throw new Error('모르는 주소 ' + url);
+  };
+  return { f, post, sent, ts };
+}
+const remindGo = (w, e = {}) => run(parseRequest({ sync: true }), { ...env, SLACK_OWNERS: JSON.stringify({ ...owners, sales: 'SSALES' }), ...e }, 'user', w.f);
+
+test('재알림: 7일 지난 미완료만, 원래 글 댓글로 딱 한 번, 테스트는 나만 태그', async () => {
+  const w = fakeRemind(); assert.equal((await remindGo(w)).reminded, 1);
+  assert.equal(w.sent[0].thread_ts, w.ts); assert.match(w.sent[0].text, /아직 답이 없어요/); assert.ok(w.sent[0].text.includes('<@UME>') && !w.sent[0].text.includes('SPROD'));
+  await remindGo(w); assert.equal(w.sent.length, 1);
+  const two = fakeRemind(); await Promise.all([remindGo(two), remindGo(two)]); assert.equal(two.sent.length, 1);
+});
+test('재알림: 사람 답이 있으면 문구가 다르고, 켜면 진짜 담당 태그', async () => {
+  const w = fakeRemind({ status: '확인중', users: ['UBOT', 'UP'] }); await remindGo(w, { SLACK_TAG_LIVE: 'on' });
+  assert.match(w.sent[0].text, /처리가 끝났는지/); assert.ok(w.sent[0].text.startsWith('<@UA> <@UB> <!subteam^SPROD>'));
+  const m = fakeRemind({ c: { voc_type: '오배송/누락', reason_category: '오매칭' } }); await remindGo(m, { SLACK_TAG_LIVE: 'on' }); assert.ok(m.sent[0].text.startsWith('<!subteam^SSALES>'));
+});
+test('재알림 안 함: 7일 전, 끝난 VOC, 이미 보냄, 지운 글, 과실 아님으로 바뀜', async () => {
+  for (const o of [{ days: 6 }, { status: '처리완료' }, { status: '보상완료' }, { marked: '2026-12-01' }, { gone: true }, { c: { voc_type: '반품/교환' } }]) {
+    const w = fakeRemind(o); assert.equal((await remindGo(w)).reminded, undefined, JSON.stringify(o)); assert.equal(w.sent.length, 0);
+  }
+});
+test('재알림: 슬랙이 거절하면 다음에 다시, 응답이 없으면 두 번 안 가게 막음', async () => {
+  const a = fakeRemind({ slackFail: true }); assert.match((await remindGo(a)).problems[0], /ratelimited/); assert.equal(a.post.reminded_at, null);
+  const b = fakeRemind({ slackThrow: true }); assert.match((await remindGo(b)).problems[0], /timeout/); assert.ok(b.post.reminded_at);
+});
