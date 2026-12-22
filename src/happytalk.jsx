@@ -128,7 +128,7 @@ function HappytalkPage() {
   // 브랜드·기간·검색 = 분석 메뉴 위 공용 조건 줄 (2026-12-07)
   const af = useAnalysisFilter();
   const { brand, from, to } = af;
-  const [rows, setRows] = useSince('happytalk_items', 'id,brand,written_at,order_no,ht_type,product_name,product_id,content,answer,hint', `${from}T00:00:00+09:00`);
+  const [rows, setRows, loadErr, reload] = useSince('happytalk_items', 'id,brand,written_at,order_no,ht_type,product_name,product_id,content,answer,hint', `${from}T00:00:00+09:00`);
   const [type, setType] = useState('');
   const [product, setProduct] = useState('');
   const [onlyHint, setOnlyHint] = useState(false);
@@ -184,6 +184,7 @@ function HappytalkPage() {
     </div>
   );
 
+  if (loadErr) return <LoadError what="해피톡 상담" error={loadErr} onRetry={reload} />;
   if (!rows) return <div className="loading-screen">해피톡 상담 불러오는 중...</div>;
 
   const scoped = afHappytalk(rows, af, productById);

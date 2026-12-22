@@ -11,22 +11,23 @@ function useReportPhotos(paths) {
     if (!paths.length) { setUrls({}); return; }
     let alive = true;
     const made = [];
-    db.storage.from(PHOTO_BUCKET).createSignedUrls(paths, 3600).then(async ({ data }) => {
+    db.storage.from(PHOTO_BUCKET).createSignedUrls(paths, 3600).then(async ({ data, error }) => {
       const out = {};
+      if (error) out.__failed = true;   // 사진 주소를 못 받음 → 리포트 위에 안내 (이미지 칸이 조용히 '-'로 남지 않게, 2026-12-23)
       for (const d of data || []) {
         if (!d.signedUrl) continue;
         try { const b = await (await fetch(d.signedUrl)).blob(); out[d.path] = URL.createObjectURL(b); made.push(out[d.path]); }
         catch { out[d.path] = d.signedUrl; }
       }
       if (alive) setUrls(out);
-    });
+    }).catch(() => { if (alive) setUrls({ __failed: true }); });
     return () => { alive = false; made.forEach(u => URL.revokeObjectURL(u)); };
   }, [key]);
   return urls;
 }
 
 function DailyReportPanel({ date: startDate, onClose }) {
-  const { daily, cases, productById } = useApp();
+  const { daily, cases, setCases, productById } = useApp();
   const toast = useToast();
   const ref = useRef(null);
   const [busy, setBusy] = useState('');
@@ -44,7 +45,8 @@ function DailyReportPanel({ date: startDate, onClose }) {
   const [only, setOnly] = useState('');
   const brands = only ? [only] : ['핀카', '하타'];
   const titleBrand = only === '핀카' ? 'FINCA' : only === '하타' ? 'HaTA' : 'FINCA / HaTA';
-  const rowsOf = (brand) => (daily || []).filter(r => r.report_date === date && r.brand === brand);
+  // 숫자 = 리포트를 열 때 DB에서 새로 읽은 그 보고일 줄(extra.fresh) · 못 읽었으면 이 창이 갖고 있던 값 + 위에 안내
+  const rowsOf = (brand) => ((extra && extra.fresh) || (daily || []).filter(r => r.report_date === date)).filter(r => r.brand === brand);
   // 처리 구분 '해당 없음'으로 이미 끝낸 VOC(VOC로 볼 일이 아니라고 판단한 건)만 리포트에서 뺌 (2026-10-28 사용자 요청)
   //   '해당 없음'이어도 접수·확인중이면 보여 줌 (반품·교환 없이 재고 검수하는 건 등, 2026-10-29: 4건 중 2건만 보였음)
   const dayVoc = (brand) => cases.filter(c => c.brand === brand && c.received_date >= from && c.received_date <= to &&
@@ -56,18 +58,36 @@ function DailyReportPanel({ date: startDate, onClose }) {
   const photos = useReportPhotos(photoPaths);
   // 게시판(재입고는 최근 7일 누적도)·리뷰: 액션(리오더·상품 개선)으로 이어지게 리포트에 같이 보여줌
   const week0 = toISODate(addDays(parseDate(to), -6));
+  // 리포트를 열 때·날짜를 넘길 때마다 DB에서 새로 읽음 (2026-12-23): 게시판·리뷰·해피톡 + 그 보고일 CS 데일리 숫자 + 그 기간 VOC
+  //   · 이 창을 연 뒤 다른 창·다른 사람이 저장한 숫자·VOC(사진·처리 내용)가 빠진 옛 리포트가 나가지 않게
+  //   · 못 읽은 것은 failed에 이름을 담아 위쪽 빨간 안내 + 그 상자에 ⚠️ (예전엔 '문의 0건·리뷰가 없어요'로 그대로 찍혔음)
   const [extra, setExtra] = useState(null);
+  const [again, setAgain] = useState(0);
   useEffect(() => {
     let alive = true;
+    setExtra(null);   // 다 읽기 전에는 '불러오는 중' (이전 날짜 내용이 남은 채로 복사되지 않게)
     const s = (d) => `${d}T00:00:00+09:00`, e = (d) => `${d}T23:59:59+09:00`;
+    const failed = [];
+    const safe = (name, p) => p.catch(() => { failed.push(name); return null; });
     Promise.all([
-      fetchAll(() => db.from('board_items').select('id,brand,platform,product_name,title,content,inquiry_type,written_at').gte('written_at', s(week0 < from ? week0 : from)).lte('written_at', e(to)).order('id')),
-      fetchAll(() => db.from('review_items').select('brand,platform,product_name,rating,content,written_at,check_status').gte('written_at', s(from)).lte('written_at', e(to)).order('id')),
+      safe('게시판', fetchAll(() => db.from('board_items').select('id,brand,platform,product_name,title,content,inquiry_type,written_at').gte('written_at', s(week0 < from ? week0 : from)).lte('written_at', e(to)).order('id'))),
+      safe('리뷰', fetchAll(() => db.from('review_items').select('brand,platform,product_name,rating,content,written_at,check_status').gte('written_at', s(from)).lte('written_at', e(to)).order('id'))),
       // 해피톡 상담 (🎧 해피톡에 넣은 것, 2026-10-28)
-      fetchAll(() => db.from('happytalk_items').select('brand,written_at,ht_type,product_name,content,answer,hint').gte('written_at', s(from)).lte('written_at', e(to)).order('id')).catch(() => []),
-    ]).then(([boards, reviews, happytalk]) => { if (alive) setExtra({ boards, reviews, happytalk }); }).catch(() => { if (alive) setExtra({ boards: [], reviews: [], happytalk: [] }); });
+      safe('해피톡', fetchAll(() => db.from('happytalk_items').select('brand,written_at,ht_type,product_name,content,answer,hint').gte('written_at', s(from)).lte('written_at', e(to)).order('id'))),
+      safe('CS 데일리 숫자', fetchAll(() => db.from('cs_daily').select('*').eq('report_date', date).order('id'))),
+      safe('VOC', fetchAll(() => db.from('voc_cases').select('*').gte('received_date', from).lte('received_date', to).order('id'))),
+    ]).then(([boards, reviews, happytalk, fresh, vocs]) => {
+      if (!alive) return;
+      // 그 기간 VOC를 방금 읽은 것으로 바꿔 끼움 (다른 창에서 지운 건은 빠지고, 순서는 처음 불러올 때와 같게 접수일·번호 최신순)
+      if (vocs) setCases(prev => [...prev.filter(c => !(c.received_date >= from && c.received_date <= to)), ...vocs]
+        .sort((a, b) => String(b.received_date || '').localeCompare(String(a.received_date || '')) || b.id - a.id));
+      setExtra({ boards: boards || [], reviews: reviews || [], happytalk: happytalk || [], fresh, failed });
+    });
     return () => { alive = false; };
-  }, [from, to, week0]);
+  }, [date, from, to, week0, again]);
+  const failed = [...((extra && extra.failed) || []), ...(photos.__failed ? ['VOC 사진'] : [])];
+  // 못 읽은 것이 있으면 이미지를 만들기 전에 한 번 물어봄
+  const okToCapture = () => !failed.length || confirm(`불러오지 못한 것이 있어요: ${failed.join(' · ')}\n이대로 이미지를 만들면 그 부분이 비거나 옛 값으로 나가요. 그래도 만들까요?\n(취소 → '🔄 다시 불러오기'를 눌러 주세요)`);
 
   // 오늘 보고일 리포트를 복사·저장하면 메인 '오늘 할 일' ③에 ✓ (이 PC 기준)
   const markReportDone = () => { if (date === today()) try { localStorage.setItem('dailyReportDone', date); } catch {} };
@@ -77,6 +97,7 @@ function DailyReportPanel({ date: startDate, onClose }) {
     return new Promise(res => canvas.toBlob(res, 'image/png'));
   };
   const copy = async () => {
+    if (!okToCapture()) return;
     setBusy('이미지 만드는 중...');
     try {
       const blob = await capture();
@@ -87,6 +108,7 @@ function DailyReportPanel({ date: startDate, onClose }) {
     finally { setBusy(''); }
   };
   const save = async () => {
+    if (!okToCapture()) return;
     setBusy('이미지 만드는 중...');
     try {
       const blob = await capture();
@@ -94,7 +116,8 @@ function DailyReportPanel({ date: startDate, onClose }) {
       a.href = URL.createObjectURL(blob); a.download = `CS데일리리포트_${only ? only + '_' : ''}${date}.png`; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
       markReportDone();
-    } finally { setBusy(''); }
+    } catch (e) { toast('❌ PNG로 저장하지 못했어요 (' + (e.message || e) + ')', 'err'); }
+    finally { setBusy(''); }
   };
   const slackText = `[${titleBrand} CS 데일리 리포트]\n${date.replace(/-/g, '.')} ${WEEKDAY[d.getDay()]}요일 (전일 접수 기준 · ${dataLabel(date)})`;
 
@@ -110,14 +133,20 @@ function DailyReportPanel({ date: startDate, onClose }) {
               <button className="btn btn-sm" onClick={() => shiftDay(1)} disabled={date >= today()} title="다음 보고일">▶</button>
             </span>
             <Segmented options={[{ key: '', label: '전체' }, { key: '핀카', label: '핀카' }, { key: '하타', label: '하타' }]} value={only} onChange={setOnly} />
-            <button className="btn btn-primary" onClick={copy} disabled={!!busy}>📋 이미지 복사</button>
-            <button className="btn" onClick={save} disabled={!!busy}>⬇ PNG 저장</button>
+            <button className="btn btn-primary" onClick={copy} disabled={!!busy || !extra}>📋 이미지 복사</button>
+            <button className="btn" onClick={save} disabled={!!busy || !extra}>⬇ PNG 저장</button>
             <button className="btn" onClick={async () => { await navigator.clipboard.writeText(slackText); toast('📋 제목 글을 복사했어요'); }}>📝 제목 글 복사</button>
             <button className={`btn btn-sm${editText ? ' btn-primary' : ''}`} onClick={() => setEditText(v => !v)} title="리포트 글자를 눌러 바로 고쳐요 (이번 이미지에만, 저장 안 됨)">{editText ? '✅ 고치기 끝' : '✏️ 글자 고치기'}</button>
             <button className="btn btn-sm" onClick={onClose}>닫기</button>
           </div>
         </div>
-        <div className="hint" style={{ marginBottom: 10 }}>{busy || (editText
+        {failed.length > 0 && (
+          <div className="card" style={{ marginBottom: 10, padding: '10px 14px', color: 'var(--danger)', borderColor: 'var(--danger)' }}>
+            ⚠️ <b>불러오지 못한 것: {failed.join(' · ')}</b> — 0건이라는 뜻이 아니에요. 이대로 보내면 그 부분이 비거나 옛 값으로 나가요.
+            <button className="btn btn-sm" style={{ marginLeft: 10 }} onClick={() => setAgain(n => n + 1)}>🔄 다시 불러오기</button>
+          </div>
+        )}
+        <div className="hint" style={{ marginBottom: 10 }}>{busy || (!extra ? '⏳ 최신 숫자·VOC·게시판·리뷰를 불러오는 중이에요...' : editText
           ? '✏️ 리포트 글자를 눌러 바로 고치세요. 고친 내용은 이번 이미지에만 들어가고 저장되지 않아요 (날짜·브랜드를 바꾸면 원래대로). 상품 미지정은 게시판에서 상품을 넣으면 다음부터 자동으로 나와요.'
           : '저장된 CS 데일리 숫자와 그날 접수된 VOC로 만들어요. 숫자를 고쳤다면 먼저 저장해 주세요. 슬랙: 제목 글 붙여넣기 → 이미지 붙여넣기(Ctrl+V) · 재입고 상품 줄을 누르면 그 글을 봐요')}</div>
         <div style={{ overflowX: 'auto' }}>
@@ -245,6 +274,9 @@ function DailyReportBrand({ brand, rows, vocs, hidden, photos, productById, extr
   const shown = plat;
   const ins = reportInsights(brand, extra, vocs, from, to, week0, productById);
   const pctOf = (a, b) => (b ? Math.round(a / b * 100) : 0);
+  // 못 읽은 상자는 '0건·없어요' 대신 ⚠️ (이미지에도 그대로 찍힘, 2026-12-23)
+  const failed = (extra && extra.failed) || [];
+  const failNote = (name) => <div className="dr-note" style={{ color: '#C0392B', fontWeight: 600 }}>⚠️ {name} 불러오지 못했어요 (0건이 아니에요)</div>;
   return (
     <div className="dr-brand" style={{ '--c': color }}>
       <div className="dr-brand-bar">{brand}</div>
@@ -283,18 +315,18 @@ function DailyReportBrand({ brand, rows, vocs, hidden, photos, productById, extr
           )}
           <div className="dr-grid">
             <div className="dr-box">
-              <div className="dr-box-title">💬 게시판 문의 {ins.boardCount}건 <span>유형별</span></div>
-              {ins.types.length ? <div className="dr-chips">{ins.types.map(x => <span key={x.t} className={x.t === '재입고' ? 'hot' : ''}>{x.t} {x.n}</span>)}</div> : <div className="dr-note">업로드된 게시판 문의가 없어요</div>}
+              <div className="dr-box-title">💬 게시판 문의 {failed.includes('게시판') ? '?' : ins.boardCount}건 <span>유형별</span></div>
+              {failed.includes('게시판') ? failNote('게시판 문의를') : ins.types.length ? <div className="dr-chips">{ins.types.map(x => <span key={x.t} className={x.t === '재입고' ? 'hot' : ''}>{x.t} {x.n}</span>)}</div> : <div className="dr-note">업로드된 게시판 문의가 없어요</div>}
               <div className="dr-box-sub">🔁 재입고 문의 상품 <span>오늘 · 최근 7일</span></div>
-              {ins.restockTop.length ? (
+              {failed.includes('게시판') ? <div className="dr-note">-</div> : ins.restockTop.length ? (
                 <table className="dr-mini"><tbody>{ins.restockTop.map(x => (
                   <tr key={x.name} className="clickable" title="누르면 이 문의 글을 게시판 화면에서 바로 봐요" onClick={e => { if (e.currentTarget.closest('[contenteditable="true"]')) return; location.hash = `/board?brand=${encodeURIComponent(brand)}&ids=${x.ids.join(',')}`; }}><td>{x.name}{x.wantText && <div className="dr-want">👉 {x.wantText}</div>}</td><td className="n">{x.today}</td><td className="n muted">{x.week}</td></tr>
                 ))}</tbody></table>
               ) : <div className="dr-note">최근 7일 재입고 문의 없음</div>}
             </div>
             <div className="dr-box">
-              <div className="dr-box-title">⭐ 리뷰 {ins.reviews.length}건 <span>업로드 기준</span></div>
-              {ins.reviews.length ? (
+              <div className="dr-box-title">⭐ 리뷰 {failed.includes('리뷰') ? '?' : ins.reviews.length}건 <span>업로드 기준</span></div>
+              {failed.includes('리뷰') ? failNote('리뷰를') : ins.reviews.length ? (
                 <>
                   <div className="dr-ratio">
                     <div className="pos" style={{ width: `${pctOf(ins.pos.length, ins.reviews.length)}%` }}>긍정 {pctOf(ins.pos.length, ins.reviews.length)}%</div>
@@ -311,6 +343,7 @@ function DailyReportBrand({ brand, rows, vocs, hidden, photos, productById, extr
               ) : <div className="dr-note">이 날짜에 업로드된 리뷰가 없어요</div>}
             </div>
           </div>
+          {failed.includes('해피톡') && <div className="dr-box" style={{ marginTop: 12 }}><div className="dr-box-title">🎧 해피톡 상담 ?건</div>{failNote('해피톡 상담을')}</div>}
           {/* 해피톡 넣은 날만 보임 (2026-10-28) */}
           {ins.ht.count + ins.ht.bots > 0 && (
             <div className="dr-box" style={{ marginTop: 12 }}>

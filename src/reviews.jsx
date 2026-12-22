@@ -179,7 +179,7 @@ function ReviewAnalysisPage() {
   const { brand, from, to } = af;
   const [category, setCategory] = useState('');
   const [platform, setPlatform] = useState('');
-  const [reviews, setReviews] = useReviews(from);
+  const [reviews, setReviews, loadErr, reload] = useReviews(from);
   const [negMax, setNegMax] = useState(loadNegMax);
 
   useEffect(() => { try { localStorage.setItem('reviewNegMax', String(negMax)); } catch {} }, [negMax]);
@@ -189,6 +189,7 @@ function ReviewAnalysisPage() {
   const isNeg = (r) => isNegReview(r, negMax);
   const enriched = useMemo(() => scoped.map(r => ({ ...r, neg: isNeg(r), themes: reviewThemes(r.content, isNeg(r)), name: (r.product_id && productById.get(r.product_id)?.product_name) || r.product_name || '(상품명 없음)' })), [scoped, negMax, productById]);
 
+  if (loadErr) return <LoadError what="리뷰" error={loadErr} onRetry={reload} />;
   if (!reviews) return <div className="loading-screen">리뷰 불러오는 중...</div>;
 
   const neg = enriched.filter(r => r.neg);

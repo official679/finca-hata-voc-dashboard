@@ -362,14 +362,17 @@ function ReturnsPage() {
   const [platform, setPlatform] = useState('');
   const [faultOnly, setFaultOnly] = useState(false);
 
+  // 못 읽으면 '데이터가 없어요'·'판매 수가 없어요'가 아니라 실패 안내 + 다시 불러오기 (2026-12-23)
+  const [loadErr, setLoadErr] = useState('');
+  const [again, setAgain] = useState(0);
   useEffect(() => {
     let alive = true;
-    setRows(null); setOrders(null);
-    loadReturnItems(brand)
-      .then(r => { if (alive) setRows(r); }).catch(() => { if (alive) setRows([]); });
-    loadNetOrdersCached(brand, from, to).then(o => { if (alive) setOrders(o); }).catch(() => { if (alive) setOrders({ byMonth: {}, byProduct: {}, lines: [] }); });
+    setRows(null); setOrders(null); setLoadErr('');
+    const fail = (e) => { if (alive) setLoadErr(e.message || String(e) || '알 수 없는 오류'); };
+    loadReturnItems(brand).then(r => { if (alive) setRows(r); }).catch(fail);
+    loadNetOrdersCached(brand, from, to).then(o => { if (alive) setOrders(o); }).catch(fail);
     return () => { alive = false; };
-  }, [brand, from, to]);
+  }, [brand, from, to, again]);
 
   useEffect(() => { setListPage(1); setOpenId(null); }, [brand, af.from, af.to, platform, faultOnly, q]);
   const monthOf = (r) => (r.order_date || r.claim_date || '').slice(0, 7);   // 주문월 = 판매 상품 맞추기용 (6월까지는 요약이라 못 맞춤)
@@ -389,7 +392,7 @@ function ReturnsPage() {
         part.forEach(o => { const k = `${o.platform}|${o.order_no}`; (map[k] = map[k] || []).push(o.product_name); });
       }
       if (alive) setOrderNames(map);
-    })().catch(() => { if (alive) setOrderNames({}); });
+    })().catch(e => { if (alive) { setOrderNames({}); setLoadErr(e.message || String(e) || '알 수 없는 오류'); } });
     return () => { alive = false; };
   }, [rows, af.from, af.to]);
   const months = [];
@@ -461,7 +464,7 @@ function ReturnsPage() {
         </label>
       </div>
 
-      {!rows ? <div className="empty">불러오는 중...</div> : !inPeriod.length ? (
+      {loadErr ? <LoadError what="반품·교환·주문 데이터" error={loadErr} onRetry={() => setAgain(n => n + 1)} /> : !rows ? <div className="empty">불러오는 중...</div> : !inPeriod.length ? (
         <div className="empty">이 기간에 반품·교환 데이터가 없어요. (2026년 1월부터 들어 있어요)</div>
       ) : (
         <>

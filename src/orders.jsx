@@ -153,13 +153,15 @@ const lastBackupOf = (codes) => ((codes || []).find(c => c.group_key === 'backup
 // 복구용 원본: DB 표를 그대로 받아 둠 → zip 안 복구용_원본/시트이름_표이름.csv
 //   2026-11-30: 예전엔 엑셀 한 파일(표마다 시트)이었는데 주문이 10만 줄을 넘자 엑셀 만들기가 'Invalid array length'로 멈춤
 //   → 표마다 CSV (크기 한도 없음 · 긴 글도 안 잘림 · Supabase 표 화면 'Import data from CSV'로 바로 다시 넣을 수 있음)
+//   못 받은 표가 하나라도 있으면 백업을 멈추고 표 이름을 알림 (2026-12-23: 예전엔 조용히 건너뛰어 표가 빠진 zip이 '✅ 백업 완료'로 끝났음)
 async function fetchBackupTables(setBusy) {
-  const counts = [], data = {};
+  const counts = [], data = {}, missed = [];
   for (const [table, sheet, keys = ['id']] of BACKUP_TABLES) {
     setBusy(`${sheet} 받는 중...`);
-    try { data[table] = await fetchAll(() => keys.reduce((q, k) => q.order(k), db.from(table).select('*'))); } catch { continue; }   // 없는 표는 건너뜀
+    try { data[table] = await fetchAll(() => keys.reduce((q, k) => q.order(k), db.from(table).select('*'))); } catch (e) { missed.push(`${sheet}(${e.message || e})`); continue; }
     counts.push(`${sheet} ${data[table].length}`);
   }
+  if (missed.length) throw new Error(`못 받은 표 ${missed.length}개 = ${missed.join(', ')} · zip을 만들지 않았어요. 잠시 뒤 다시 눌러 주세요`);
   return { counts, data };
 }
 
@@ -507,12 +509,13 @@ function ProductMasterUpload() {
 
 // 주문 자동 분류 확인용: 최근 6개월 대분류별 주문 라인 수
 function OrderCategorySummary() {
-  const [summary] = useSince('order_items', 'brand,platform,order_date,category,qty,is_set,status', monthsAgo(5), 'order_date');
+  const [summary, , loadErr, reload] = useSince('order_items', 'brand,platform,order_date,category,qty,is_set,status', monthsAgo(5), 'order_date');
   const months = summary ? [...new Set(summary.map(r => (r.order_date || '').slice(0, 7)).filter(Boolean))].sort() : [];
   const cats = [...MD_GROUPS.map(g => g[0]), null];
   const cancelled = (r) => /취소/.test(r.status || '');
   return (
     <>
+      {loadErr && <div style={{ marginTop: 16 }}><LoadError what="최근 6개월 주문 요약" error={loadErr} onRetry={reload} /></div>}
       {summary && summary.length > 0 && (
         <div className="card" style={{ marginTop: 16, padding: 0 }}>
           <div className="card-title" style={{ padding: '18px 20px 4px' }}>최근 6개월 대분류별 주문 라인 수 <small>취소 제외 · 주문 자동 분류 확인용</small></div>

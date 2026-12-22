@@ -155,7 +155,7 @@ function BoardAnalysisPage() {
   const productNames = useMemo(() => [...new Set(products.filter(p => p.brand === PRODUCT_BRAND[brand]).map(p => coreName(p.product_name)).filter(Boolean))].sort(), [products, brand]);
   const [category, setCategory] = useState('');
   const [platform, setPlatform] = useState('');
-  const [rows, setRows] = useBoard(from);
+  const [rows, setRows, loadErr, reload] = useBoard(from);
   const [type, setType] = useState('');
   const [sub, setSub] = useState('');   // 상품문의 세부 (2026-10-14)
   const [product, setProduct] = useState('');
@@ -166,6 +166,7 @@ function BoardAnalysisPage() {
   const tidyPlan = useMemo(() => (rows && products.length ? planBoardTidy(rows, products) : new Map()), [rows, products]);
   const [tidyBusy, setTidyBusy] = useState('');
 
+  if (loadErr) return <LoadError what="게시판 문의" error={loadErr} onRetry={reload} />;
   if (!rows) return <div className="loading-screen">게시판 문의 불러오는 중...</div>;
 
   const types = BOARD_TYPE_NAMES.map(t => ({ label: t, count: scoped.filter(r => r.inquiry_type === t).length })).filter(t => t.count).sort((a, b) => b.count - a.count);

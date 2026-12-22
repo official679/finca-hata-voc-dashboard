@@ -61,14 +61,19 @@ function complaintTop(reviews, brand, from, to, n = 5) {
 
 function ReportsPage() {
   const daily = useDaily();
-  const reviews = useLight('review_items', 'brand,rating,content,written_at,product_name,product_id,check_status');
-  const board = useLight('board_items', 'brand,inquiry_type,written_at,product_name,product_id,option_text');
+  const { dailyError } = useApp();
+  const [reviews, , reviewsErr, reloadReviews] = useLight('review_items', 'brand,rating,content,written_at,product_name,product_id,check_status');
+  const [board, , boardErr, reloadBoard] = useLight('board_items', 'brand,inquiry_type,written_at,product_name,product_id,option_text');
   const [tab, setTab] = useState(() => { try { return localStorage.getItem('reportTab') === 'monthly' ? 'monthly' : 'weekly'; } catch { return 'weekly'; } });
   const [brand, setBrand] = useState('핀카');
   useEffect(() => { try { localStorage.setItem('reportTab', tab); } catch {} }, [tab]);
   const months = useMemo(() => daily ? [...new Set(daily.map(r => dataMonthOf(r.report_date)))].sort() : [], [daily]);
   const [ymSel, setYm] = useState('');
 
+  // 못 읽은 채로 '리뷰 0건' 보고서가 나오지(인쇄되지) 않게 (2026-12-23)
+  if (!daily && dailyError) return <DailyLoadError />;
+  if (reviewsErr) return <LoadError what="리뷰" error={reviewsErr} onRetry={reloadReviews} />;
+  if (boardErr) return <LoadError what="게시판 문의" error={boardErr} onRetry={reloadBoard} />;
   if (!daily || !reviews || !board) return <div className="loading-screen">보고서 불러오는 중...</div>;
   if (!months.length) return <><PageHeader title="보고서" /><div className="card empty">CS 데일리 데이터가 아직 없어요</div></>;
   // 주간 리뷰 기본 = 최근 5주 (달과 상관없이 새 주가 생기면 가장 오래된 주가 빠짐, 2026-10-06 사용자 요청)

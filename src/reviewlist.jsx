@@ -36,7 +36,7 @@ function ReviewListPage() {
   const [openId, setOpenId] = useState(null);
   const [SIZE, setSize] = usePageSize('reviews', 15);
   // 한국 시간 0시부터 (오늘·전일처럼 하루 단위로 볼 때 새벽 리뷰가 빠지지 않게)
-  const [reviews, setReviews] = useSince('review_items', '*', period === 'all' ? null : `${reviewPeriodStart(period)[0]}T00:00:00+09:00`);
+  const [reviews, setReviews, loadErr, reload] = useSince('review_items', '*', period === 'all' ? null : `${reviewPeriodStart(period)[0]}T00:00:00+09:00`);
   const negMax = loadNegMax();
 
   const nameOf = (r) => (r.product_id && productById.get(r.product_id)?.product_name) || r.product_name || '(상품명 없음)';
@@ -65,6 +65,7 @@ function ReviewListPage() {
   }, [reviews, brand, from, to, platform, stars, check, theme, product, q, sort, productById, negMax]);
   useEffect(() => { setPage(1); }, [brand, period, platform, stars, check, theme, product, q, sort]);
 
+  if (loadErr) return <LoadError what="리뷰" error={loadErr} onRetry={reload} />;
   if (!reviews) return <div className="loading-screen">리뷰 불러오는 중...</div>;
   const platforms = [...new Set(reviews.map(r => r.platform))].sort();
   const pages = Math.max(1, Math.ceil(rows.length / SIZE)), cur = Math.min(page, pages);

@@ -79,17 +79,20 @@ async function fetchAll(buildQuery) {
 
 // 기간을 정해서 필요한 줄만 불러오기 (리뷰·게시판처럼 계속 쌓이는 데이터가 많아져도 화면이 느려지지 않게)
 // since가 없으면 전체. 결과는 최신순
+// 돌려주는 값 = [줄, 줄 바꾸기, 실패 이유, 다시 불러오기] · 못 읽으면 빈 목록(= '0건')이 아니라 실패 이유를 줌 → 화면은 LoadError로 (2026-12-23)
 function useSince(table, columns, since, dateCol = 'written_at') {
   const [rows, setRows] = useState(null);
+  const [error, setError] = useState('');
+  const [again, setAgain] = useState(0);
   useEffect(() => {
     let alive = true;
-    setRows(null);
+    setRows(null); setError('');
     fetchAll(() => { let q = db.from(table).select(columns).order('id'); if (since) q = q.gte(dateCol, since); return q; })
       .then(r => { if (alive) setRows(r.sort((a, b) => String(b[dateCol] || '').localeCompare(String(a[dateCol] || '')))); })
-      .catch(() => { if (alive) setRows([]); });
+      .catch(e => { if (alive) setError(e.message || String(e) || '알 수 없는 오류'); });
     return () => { alive = false; };
-  }, [table, columns, since, dateCol]);
-  return [rows, setRows];
+  }, [table, columns, since, dateCol, again]);
+  return [rows, setRows, error, () => setAgain(n => n + 1)];
 }
 // n개월 전 1일 (YYYY-MM-DD)
 const monthsAgo = (n) => { const d = new Date(); return toISODate(new Date(d.getFullYear(), d.getMonth() - n, 1)); };
@@ -149,6 +152,7 @@ function useAppData(session) {
   const [daily, setDaily] = useState(null);   // CS 데일리는 필요한 화면에서만 불러옴
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [dailyError, setDailyError] = useState('');   // CS 데일리를 못 읽은 이유 ('불러오는 중'에서 멈추지 않게, 2026-12-23)
 
   const loadCodes = useCallback(async () => {
     const { data, error } = await db.from('code_items').select('*').order('group_key').order('sort_order').order('id');
@@ -165,9 +169,17 @@ function useAppData(session) {
     setProducts(await fetchAll(() => db.from('products').select('id,product_name,brand,category,size_gender,line_type').order('id')));
   }, []);
 
+  // 성공하면 true · 실패하면 false + dailyError (화면은 DailyLoadError로 안내)
   const loadDaily = useCallback(async () => {
-    const rows = await fetchAll(() => db.from('cs_daily').select('*').order('report_date').order('id'));
-    setDaily(rows);
+    setDailyError('');
+    try {
+      const rows = await fetchAll(() => db.from('cs_daily').select('*').order('report_date').order('id'));
+      setDaily(rows);
+      return true;
+    } catch (e) {
+      setDailyError(e.message || String(e) || '알 수 없는 오류');
+      return false;
+    }
   }, []);
 
   // 토큰 갱신 때마다 다시 불러오지 않도록 사용자 id 기준
@@ -224,7 +236,7 @@ function useAppData(session) {
   const codeOptions = useCallback((group, includeInactive = false) =>
     codes.filter(c => c.group_key === group && (includeInactive || c.active)).map(c => c.label), [codes]);
 
-  return { products, productById, loadProducts, codes, codeOptions, cases, setCases, daily, setDaily, loadDaily, loadCodes, loadCases, ready, loadError };
+  return { products, productById, loadProducts, codes, codeOptions, cases, setCases, daily, setDaily, loadDaily, dailyError, loadCodes, loadCases, ready, loadError };
 }
 
 // 상품 카테고리 (상품 마스터 기준). 상품이 연결 안 된 건은 '(미분류)'
@@ -304,6 +316,45 @@ function ToastHost({ children }) {
     </ToastContext.Provider>
   );
 }
+
+// ---------- 안전망 (2026-12-23) ----------
+// 불러오기 실패 안내: 못 읽은 것을 '0건'·'없어요'·끝없는 '불러오는 중'으로 보이지 않게. bare = 카드 안에 넣을 때 (테두리 없이)
+function LoadError({ what = '데이터', error, onRetry, bare }) {
+  return (
+    <div className={bare ? '' : 'card'} style={{ color: 'var(--danger)' }}>
+      ⚠️ <b>{what}</b> — 불러오지 못했어요. 0건이라는 뜻이 아니에요.
+      <div className="hint">인터넷 연결을 확인하고 다시 불러와 주세요. 계속되면 새로고침(F5)해 주세요.{error ? ` (${error})` : ''}</div>
+      <button className="btn btn-sm no-print" style={{ marginTop: 8 }} onClick={onRetry || (() => location.reload())}>🔄 다시 불러오기</button>
+    </div>
+  );
+}
+// CS 데일리 숫자를 못 읽었을 때 (메인·CS 데일리·보고서 공통)
+function DailyLoadError() {
+  const { dailyError, loadDaily } = useApp();
+  return <LoadError what="CS 데일리 숫자" error={dailyError} onRetry={loadDaily} />;
+}
+
+// 오류 경계: 한 화면에서 오류가 나도 앱 전체가 하얗게 되지 않고 메뉴는 살아 있게. 다른 메뉴로 가면 다시 그림 (app.jsx에서 key={route})
+//   full = 메뉴까지 못 그렸을 때 (화면 전체 안내)
+class ErrorBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { error: null }; }
+  componentDidCatch(error, info) { console.error('화면 오류:', error, info && info.componentStack); }
+  render() {
+    const { error } = this.state;
+    if (!error) return this.props.children;
+    return (
+      <div className={this.props.full ? 'login-wrap' : ''}>
+        <div className="card" style={{ color: 'var(--danger)', maxWidth: 640 }}>
+          ⚠️ <b>이 화면에서 오류가 났어요.</b>
+          <div className="hint">{this.props.full ? '새로고침해 주세요.' : '다른 메뉴는 그대로 쓸 수 있어요. 새로고침하면 대부분 해결돼요.'} 계속되면 아래 글자를 그대로 알려 주세요 (특정 데이터 한 줄이 원인일 수 있어요).</div>
+          <div className="hint" style={{ fontFamily: 'monospace', wordBreak: 'break-all' }}>{String((error && error.message) || error).slice(0, 300)}</div>
+          <button className="btn" style={{ marginTop: 10 }} onClick={() => location.reload()}>🔄 새로고침</button>
+        </div>
+      </div>
+    );
+  }
+}
+ErrorBoundary.getDerivedStateFromError = (error) => ({ error });
 
 // ---------- 공통 UI ----------
 function PageHeader({ title, desc, children }) {

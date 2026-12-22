@@ -160,7 +160,8 @@ async function countUploadsForReport(reportDate, brand) {
   // 보고일(또는 그 뒤)에 올린 주문 파일이 없으면 주문·취소는 채우지 않음
   //   (전날 아침 파일에 섞여 있던 일부 주문만 잡혀 반쪽짜리 숫자가 되는 것 방지, 2026-10-07)
   //   리뷰·게시판도 같은 방식: 보고일에 올린 파일이 없으면 0으로 둠 (2026-10-07 사용자 요청)
-  const uploadedSince = async (table) => { const { data } = await db.from(table).select('id').eq('brand', brand).gte('created_at', `${reportDate}T00:00:00+09:00`).limit(1); return !!(data && data.length); };
+  //   확인·조회가 하나라도 실패하면 멈춤 (2026-12-23: 예전엔 실패를 '안 올림'·'데이터 없음'으로 보고 0을 채웠음)
+  const uploadedSince = async (table) => { const { data, error } = await db.from(table).select('id').eq('brand', brand).gte('created_at', `${reportDate}T00:00:00+09:00`).limit(1); if (error) throw error; return !!(data && data.length); };
   const [ordersFresh, reviewsFresh, boardFresh] = await Promise.all(['order_items', 'review_items', 'board_items'].map(uploadedSince));
   const [orders, lateCancels, reviews, board, returns, happytalk] = await Promise.all([
     fetchAll(() => db.from('order_items').select(ORDER_COLS).eq('brand', brand).gte('order_date', from).lte('order_date', to).order('id')),
@@ -169,9 +170,9 @@ async function countUploadsForReport(reportDate, brand) {
     fetchAll(() => db.from('review_items').select('platform,rating,check_status').eq('brand', brand).gte('written_at', start).lt('written_at', end).order('id')),
     fetchAll(() => db.from('board_items').select('platform,inquiry_type,content').eq('brand', brand).gte('written_at', start).lt('written_at', end).order('id')),
     // 반품·교환: 접수일 기준 (데일리 파일 = 전일 접수 건, 접수일 칸이 없으면 올린 날의 전날로 저장됨)
-    fetchAll(() => db.from('return_items').select('platform,kind,reason_group').eq('brand', brand).gte('claim_date', from).lte('claim_date', to).order('id')).catch(() => []),
+    fetchAll(() => db.from('return_items').select('platform,kind,reason_group').eq('brand', brand).gte('claim_date', from).lte('claim_date', to).order('id')),
     // 해피톡: Aside가 읽은 상담 (상담 시각 기준, 2026-10-28)
-    fetchAll(() => db.from('happytalk_items').select('ht_type,content,answer').eq('brand', brand).gte('written_at', start).lt('written_at', end).order('id')).catch(() => []),
+    fetchAll(() => db.from('happytalk_items').select('ht_type,content,answer').eq('brand', brand).gte('written_at', start).lt('written_at', end).order('id')),
   ]);
   const ht = htDailyCounts(happytalk);
   const byPlatform = {}, others = new Set();
@@ -224,10 +225,15 @@ async function countUploadsForReport(reportDate, brand) {
 }
 
 const DAILY_BRANDS = ['핀카', '하타'];
+// 저장된 한 줄 → 화면 칸 값 (없는 줄·빈 칸은 0, 합계 칸은 세부 합)
+const dailyRowVals = (row) => withAutoTotals(Object.fromEntries(ALL_DAILY_FIELDS.map(f => [f, row ? row[f] || 0 : 0])));
 function DailyEntryPage() {
-  const { codeOptions, setDaily } = useApp();
-  const daily = useDaily();
+  const { codeOptions, daily, setDaily, loadDaily, dailyError } = useApp();
   const toast = useToast();
+  // 이 화면을 열 때마다 CS 데일리를 새로 읽음 (2026-12-23): 메인을 열어 둔 사이 다른 창·다른 사람·전화 파일이 넣은 값이 빠진 채로 시작하지 않게
+  const [fresh, setFresh] = useState(false);
+  const refresh = useCallback(() => loadDaily().then(ok => { if (ok) setFresh(true); }), [loadDaily]);
+  useEffect(() => { refresh(); }, []);
   const [date, setDate] = useState(today());
   // 업로드 화면의 'CS 데일리 ○○ 채우기' 버튼 = #/daily?fill=핀카 → 그 브랜드로 열고 자동으로 채움 (저장은 사람이 확인 후)
   const [autoFill, setAutoFill] = useState(() => new URLSearchParams(location.hash.split('?')[1] || '').get('fill'));
@@ -246,17 +252,16 @@ function DailyEntryPage() {
 
   // 날짜를 바꾸면(또는 저장 후) 두 브랜드 모두 저장된 값을 불러옴
   useEffect(() => {
-    if (!daily) return;
+    if (!daily || !fresh) return;
     setVals(Object.fromEntries(DAILY_BRANDS.map(b => {
       const v = {};
       [...platformsOf(b), BRAND_TOTAL].forEach(p => {
-        const row = daily.find(r => r.report_date === date && r.brand === b && r.platform === p);
-        v[p] = withAutoTotals(Object.fromEntries(ALL_DAILY_FIELDS.map(f => [f, row ? row[f] || 0 : 0])));
+        v[p] = dailyRowVals(daily.find(r => r.report_date === date && r.brand === b && r.platform === p));
       });
       return [b, v];
     })));
     setDirtyBy({});
-  }, [daily, date, platformsKey]);
+  }, [daily, fresh, date, platformsKey]);
 
   const exists = daily && daily.some(r => r.report_date === date && r.brand === brand && r.platform !== BRAND_TOTAL);   // 전화 파일만 올린 날은 '새로 입력'
   const setVal = (p, f) => (n) => {
@@ -274,8 +279,11 @@ function DailyEntryPage() {
     setFilling(true);
     try {
       const notes = [], filledBrands = [];
+      // 두 브랜드를 다 읽은 뒤에 채움 → 하나라도 못 읽으면 아무 칸도 안 바꿈 (반쪽만 채워지지 않게, 2026-12-23)
+      const gots = {};
+      for (const b of DAILY_BRANDS) gots[b] = await countUploadsForReport(date, b);
       for (const b of DAILY_BRANDS) {
-        const got = await countUploadsForReport(date, b);
+        const got = gots[b];
         const bp = platformsOf(b);
         const filled = [], skipped = [];
         setVals(prev => {
@@ -322,12 +330,12 @@ function DailyEntryPage() {
       ].join('\n'));
       if (filledBrands.length) setDirtyBy(d => ({ ...d, ...Object.fromEntries(filledBrands.map(b => [b, true])) }));
     } catch (e) {
-      toast('❌ 불러오기 실패: ' + (e.message || e), 'err');
+      toast('❌ 업로드 데이터를 불러오지 못해서 채우지 않았어요 (칸은 그대로). 다시 눌러 주세요: ' + (e.message || e), 'err');
     } finally { setFilling(false); }
   };
   // 저장된 값을 먼저 불러온 뒤 한 번만 자동 채우기
   useEffect(() => {
-    if (!autoFill || !daily || !platforms.length || !Object.keys(values).length) return;
+    if (!autoFill || !daily || !fresh || !platforms.length || !Object.keys(values).length) return;
     setAutoFill(null);
     history.replaceState(null, '', '#/daily');
     fillFromUploads();
@@ -337,23 +345,39 @@ function DailyEntryPage() {
   // 💾 저장 = 보고 있는 브랜드 + 고친 브랜드 모두
   const save = async () => {
     setSaving(true);
-    // 여러 줄을 한 번에 저장할 때 줄마다 칸 구성이 다르면 빈 칸이 null로 들어가므로 모든 칸을 채워서 보냄
-    const now = new Date().toISOString();
-    const brands = DAILY_BRANDS.filter(b => b === brand || dirtyBy[b]);
-    const rows = brands.flatMap(b => [...platformsOf(b), BRAND_TOTAL].map(p => ({
-      report_date: date, brand: b, platform: p,
-      ...Object.fromEntries(ALL_DAILY_FIELDS.map(f => [f, (vals[b] || {})[p]?.[f] || 0])),
-      updated_at: now,
-    })));
-    const { data, error } = await db.from('cs_daily').upsert(rows, { onConflict: 'report_date,brand,platform' }).select();
-    setSaving(false);
-    if (error) { toast('❌ 저장 실패: ' + error.message, 'err'); return; }
-    setDaily(prev => [...prev.filter(r => !(r.report_date === date && data.some(d => d.brand === r.brand && d.platform === r.platform))), ...data]);
-    setDirtyBy({});
-    toast(`✅ ${fmtDate(date)} ${brands.join('·')} 데일리 저장 완료`);
+    try {
+      // 여러 줄을 한 번에 저장할 때 줄마다 칸 구성이 다르면 빈 칸이 null로 들어가므로 모든 칸을 채워서 보냄
+      const now = new Date().toISOString();
+      const brands = DAILY_BRANDS.filter(b => b === brand || dirtyBy[b]);
+      // 저장 직전에 이 날짜의 최신 값을 다시 읽어서 '내가 고친 칸만 내 값, 나머지는 최신 값'으로 저장 (2026-12-23)
+      //   화면을 연 뒤 다른 창·다른 사람·전화 파일 업로드가 넣은 값을 옛 화면 값(0)으로 덮지 않게. 같은 칸을 양쪽에서 고쳤으면 내 값
+      //   내가 고친 칸 = 화면 값이 이 화면을 열 때 읽은 값(daily)과 다른 칸
+      const { data: latest, error: readErr } = await db.from('cs_daily').select('*').eq('report_date', date).in('brand', brands);
+      if (readErr) throw readErr;
+      let kept = 0;
+      const rows = brands.flatMap(b => [...platformsOf(b), BRAND_TOTAL].map(p => {
+        const same = (r) => r.report_date === date && r.brand === b && r.platform === p;
+        const was = dailyRowVals(daily.find(same)), mine = (vals[b] || {})[p] || {}, cur = latest.find(same) || {};
+        const merged = {};
+        ALL_DAILY_FIELDS.forEach(f => {
+          const my = mine[f] || 0, now2 = cur[f] || 0;
+          if (my !== was[f]) merged[f] = my;
+          else { merged[f] = now2; if (now2 !== was[f] && !isAutoTotal(f)) kept++; }
+        });
+        return { report_date: date, brand: b, platform: p, ...withAutoTotals(merged), updated_at: now };
+      }));
+      const { data, error } = await db.from('cs_daily').upsert(rows, { onConflict: 'report_date,brand,platform' }).select();
+      if (error) throw error;
+      setDaily(prev => [...prev.filter(r => !(r.report_date === date && data.some(d => d.brand === r.brand && d.platform === r.platform))), ...data]);
+      setDirtyBy({});
+      if (kept) toast(`✅ ${fmtDate(date)} ${brands.join('·')} 저장 완료 · 그 사이 다른 곳에서 바뀐 ${kept}칸은 그 값 그대로 뒀어요 (화면 숫자를 한 번 확인해 주세요 · 눌러서 닫기)`, 'info');
+      else toast(`✅ ${fmtDate(date)} ${brands.join('·')} 데일리 저장 완료`);
+    } catch (e) {
+      toast('❌ 저장 실패 (저장되지 않았어요): ' + (e.message || e), 'err');
+    } finally { setSaving(false); }
   };
 
-  if (!daily) return <div className="loading-screen">불러오는 중...</div>;
+  if (!fresh || !daily) return dailyError ? <LoadError what="CS 데일리 숫자" error={dailyError} onRetry={refresh} /> : <div className="loading-screen">불러오는 중...</div>;
 
   const derivedRow = (label, fn, isPct) => (
     <tr className="derived">
@@ -529,11 +553,17 @@ function ChannelTable({ brand, rows, period }) {
 // 월별 메모: '주요 VOC'와 '주요 이슈'를 각각 따로 적고 저장
 function MonthNotes({ ym, brand }) {
   const [note, setNote] = useState({ voc_memo: '', issue_memo: '' });
+  const [noteErr, setNoteErr] = useState('');
   useEffect(() => {
+    let alive = true;   // 달을 빨리 넘길 때 늦게 온 이전 달 메모가 덮지 않게
+    setNoteErr('');
     db.from('report_notes').select('*').eq('month', ym).eq('brand', brand).maybeSingle()
-      .then(({ data }) => setNote(data || { voc_memo: '', issue_memo: '' }));
+      .then(({ data, error }) => { if (!alive) return; setNoteErr(error ? error.message || '알 수 없는 오류' : ''); setNote(data || { voc_memo: '', issue_memo: '' }); });
+    return () => { alive = false; };
   }, [ym, brand]);
   const save = async (field, value) => {
+    // 메모를 못 읽은 채로 한 칸을 저장하면 다른 칸(주요 VOC ↔ 주요 이슈)이 빈 값으로 덮임 → 저장을 막음 (2026-12-23)
+    if (noteErr) return { message: '이 달 메모를 불러오지 못한 상태라 저장하지 않았어요. 새로고침한 뒤 다시 적어 주세요' };
     const next = { ...note, [field]: value };
     const { error } = await db.from('report_notes').upsert({ month: ym, brand, voc_memo: next.voc_memo, issue_memo: next.issue_memo, updated_at: new Date().toISOString() }, { onConflict: 'month,brand' });
     if (!error) setNote(next);
@@ -541,6 +571,7 @@ function MonthNotes({ ym, brand }) {
   };
   return (
     <>
+      {noteErr && <LoadError what={`${brand} 월 메모`} error={noteErr} />}
       <MemoCard key={`v-${ym}-${brand}`} title={`${brand} 주요 VOC`} value={note.voc_memo} onSave={v => save('voc_memo', v)} placeholder="예: 블랙 어글리도트 베개커버 이염·얼룩 9월 누적 6건 → 잔여 재고 전수 검수" />
       <MemoCard key={`i-${ym}-${brand}`} title={`${brand} 주요 이슈`} value={note.issue_memo} onSave={v => save('issue_memo', v)} placeholder="예: 베딩 예약배송 입고 지연 → 지연 고객 안내" />
     </>

@@ -27,9 +27,9 @@ function ColumnChart({ items, format = (v) => v, color = 'var(--accent)', highli
   );
 }
 
-// 요약·보고서용 가벼운 조회 (기본: 최근 13개월만)
+// 요약·보고서용 가벼운 조회 (기본: 최근 13개월만) · [줄, , 실패 이유, 다시 불러오기] (useSince와 같음)
 function useLight(table, columns, since = monthsAgo(12)) {
-  return useSince(table, columns, since)[0];
+  return useSince(table, columns, since);
 }
 
 // 오늘 업로드된 리뷰 중 '체크필요'(4~5점인데 아쉬운 말) 수 · 2026-10-14: 체크가 자동이 되면서 '전체 미처리'를 세면 계속 쌓여서
@@ -64,7 +64,8 @@ function useTodayUploads(brand) {
     let alive = true;
     setState(null);
     const since = `${today()}T00:00:00+09:00`;
-    const has = (table) => db.from(table).select('id').eq('brand', brand).gte('created_at', since).limit(1).then(({ data }) => !!(data && data.length));
+    // 확인이 실패하면 '안 올림(–)'이 아니라 '확인하지 못했어요'로 (2026-12-23)
+    const has = (table) => db.from(table).select('id').eq('brand', brand).gte('created_at', since).limit(1).then(({ data, error }) => { if (error) throw error; return !!(data && data.length); });
     Promise.all(['order_items', 'review_items', 'board_items'].map(has))
       .then(([orders, reviews, board]) => alive && setState({ orders, reviews, board }))
       .catch(() => alive && setState({ error: true }));
@@ -78,9 +79,9 @@ const reportDoneDate = () => { try { return localStorage.getItem('dailyReportDon
 
 // 메인: ① 오늘 할 일(순서표) ② 이번 주 핵심 지표 ③ 주간 그래프 ④ 과실 사유·재입고 상품
 function HomePage() {
-  const { cases, productById, codes, viewMode } = useApp();
+  const { cases, productById, codes, viewMode, dailyError } = useApp();
   const daily = useDaily();
-  const board = useLight('board_items', 'brand,inquiry_type,written_at,product_name,product_id,option_text', toISODate(addDays(new Date(), -90)));
+  const [board, , boardErr, reloadBoard] = useLight('board_items', 'brand,inquiry_type,written_at,product_name,product_id,option_text', toISODate(addDays(new Date(), -90)));
   const [brand, setBrand] = useState('핀카');
   const preorder = usePreorderPending();   // 예약배송은 브랜드 구분 없이 (지금은 핀카만 운영)
   const checkNeed = useReviewCheckCount(brand);
@@ -90,7 +91,9 @@ function HomePage() {
   const [todoOpen, setTodoOpen] = useState(() => { try { return localStorage.getItem('homeTodoOpen') !== '0'; } catch { return true; } });
   const toggleTodo = () => setTodoOpen(v => { try { localStorage.setItem('homeTodoOpen', v ? '0' : '1'); } catch {} return !v; });
 
-  if (!daily || !board) return <div className="loading-screen">요약 불러오는 중...</div>;
+  // 못 읽었으면 멈춘 '불러오는 중'·'문의가 없어요' 대신 안내 (2026-12-23). 게시판만 실패하면 그 카드에만 표시
+  if (!daily && dailyError) return <DailyLoadError />;
+  if (!daily || (!board && !boardErr)) return <div className="loading-screen">요약 불러오는 중...</div>;
 
   const byBrand = (rows) => rows.filter(r => !brand || r.brand === brand);
   const d = byBrand(daily).filter(r => r.platform !== BRAND_TOTAL);
@@ -143,7 +146,7 @@ function HomePage() {
   const openCases = c.filter(x => x.status === '접수' || x.status === '확인중');
 
   // 재입고 문의 (최근 90일)
-  const bd = byBrand(board).filter(r => r.written_at && isInquiry(r));
+  const bd = byBrand(board || []).filter(r => r.written_at && isInquiry(r));
   const unlinkedRestock = bd.filter(r => r.inquiry_type === '재입고' && !r.product_id && !r.product_name).length;
 
   const link = (to, text = '자세히 →') => <a className="btn-link" href={`#/${to}`}>{text}</a>;
@@ -244,7 +247,8 @@ function HomePage() {
         </div>
         <div className="card">
           <div className="card-title">재입고 문의 많은 상품 <small>최근 90일 · 리오더 검토{unlinkedRestock ? ` · 상품 못 찾은 ${unlinkedRestock}건 제외` : ''} {link('board')}</small></div>
-          <Bars items={restockRanking(bd, productById).slice(0, 6).map(x => ({ label: x.name, count: x.count }))} color="var(--warn)" wide empty="최근 90일 재입고 문의가 없어요 (게시판 파일을 올리면 보여요)" />
+          {boardErr ? <LoadError bare what="게시판 문의" error={boardErr} onRetry={reloadBoard} />
+            : <Bars items={restockRanking(bd, productById).slice(0, 6).map(x => ({ label: x.name, count: x.count }))} color="var(--warn)" wide empty="최근 90일 재입고 문의가 없어요 (게시판 파일을 올리면 보여요)" />}
         </div>
       </div>
     </>

@@ -1,7 +1,7 @@
 // 기준 관리 (CX 응대 주의사항은 2026-10-12 업무 매뉴얼로 합침 · cx_guides 표는 백업용으로 남김)
 
 function CodeGroupEditor({ group }) {
-  const { codes, loadCodes, cases, setCases, daily, setDaily, loadDaily } = useApp();
+  const { codes, loadCodes, cases, setCases, daily, setDaily, loadDaily, dailyError } = useApp();
   const toast = useToast();
   const items = codes.filter(c => c.group_key === group.key);
   const [newLabel, setNewLabel] = useState('');
@@ -66,6 +66,9 @@ function CodeGroupEditor({ group }) {
     if (!confirm(`'${item.label}' 항목을 삭제할까요?`)) return;
     await run(db.from('code_items').delete().eq('id', item.id), '삭제했어요');
   };
+
+  // CS 데일리를 아직 못 읽었으면 '사용 0건'으로 보여 이름 변경·삭제가 잘못될 수 있음 → 다 읽을 때까지 표를 안 보여 줌 (2026-12-23)
+  if (table === 'cs_daily' && !daily) return dailyError ? <DailyLoadError /> : <div className="card"><div className="card-title">{group.label}</div><div className="empty">불러오는 중...</div></div>;
 
   return (
     <div className="card">

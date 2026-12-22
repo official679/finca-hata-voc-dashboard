@@ -285,6 +285,7 @@ table.table-nowrap td, table.table-nowrap th { white-space: nowrap; }   /* 칸�
 .toast { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); z-index: 100; max-width: calc(100% - 32px); padding: 12px 18px; border-radius: 10px; font-weight: 500; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.15); cursor: pointer; }
 .toast.ok { background: #1F2430; color: #fff; }
 .toast.err { background: var(--danger); color: #fff; }
+.toast.info { background: #1F2430; color: #fff; }   /* ok와 같은 색 · 저절로 안 사라짐 (눌러서 닫기) */
 
 /* 로그인 */
 .login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; background: var(--sidebar); padding: 16px; }

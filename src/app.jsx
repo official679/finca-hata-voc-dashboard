@@ -203,7 +203,8 @@ function Shell({ session }) {
             <button onClick={() => db.auth.signOut()}>로그아웃</button>
           </div>
         </aside>
-        <main className="main">{hub && data.ready && !data.loadError && <HubTabs hub={hub} route={route} go={go} />}{hub === 'analysis' && route !== 'monthly' && route !== 'kpi' && data.ready && !data.loadError && <AnalysisBar route={route} go={go} />}{page}</main>
+        {/* 오류 경계 (2026-12-23): 화면 하나가 오류로 죽어도 메뉴·탭은 그대로. 다른 화면으로 가면(key) 다시 그림 */}
+        <main className="main">{hub && data.ready && !data.loadError && <HubTabs hub={hub} route={route} go={go} />}<ErrorBoundary key={route}>{hub === 'analysis' && route !== 'monthly' && route !== 'kpi' && data.ready && !data.loadError && <AnalysisBar route={route} go={go} />}{page}</ErrorBoundary></main>
       </div>
     </AppContext.Provider>
   );
@@ -218,7 +219,7 @@ function App() {
   }, []);
 
   if (session === undefined) return <div className="loading-screen">불러오는 중...</div>;
-  return <ToastHost>{session ? <Shell key={session.user.id} session={session} /> : <LoginPage />}</ToastHost>;
+  return <ToastHost><ErrorBoundary full>{session ? <Shell key={session.user.id} session={session} /> : <LoginPage />}</ErrorBoundary></ToastHost>;
 }
 
 ReactDOM.createRoot(document.getElementById('root')).render(<App />);
