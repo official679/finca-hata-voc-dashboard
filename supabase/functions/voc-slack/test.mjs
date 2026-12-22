@@ -1,0 +1,79 @@
+// 가짜 DB·가짜 슬랙으로 시험: node --test supabase/functions/voc-slack/test.mjs  (진짜 슬랙·DB에 안 감)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { run, parseRequest, buildText, maskPersonal } from './index.ts';
+
+const env = { SUPABASE_URL: 'https://db.test', SUPABASE_ANON_KEY: 'pub', SLACK_BOT_TOKEN: 'fake', SLACK_CHANNEL_ID: 'CTEST' };
+const voc = (id, o = {}) => ({ id, received_date: '2026-12-21', brand: '핀카', platform: '29CM', orderer: '홍길동', receiver: null, product_name: '테스트 이불', option_text: '네이비 / Q',
+  voc_type: '품질', reason_category: '박음질불량', reason_detail: '홍길동 010-1234-5678 <실밥> 터짐', photos: ['2026-12/a.jpg', '2026-12/b.jpg'], products: null, ...o });
+
+function fake(rows, { slackFail, slackThrow, photoFail } = {}) {
+  const posts = new Map(), calls = [];
+  const res = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), { status });
+  const f = async (url, init = {}) => {
+    calls.push({ url, init });
+    const m = init.method || 'GET';
+    if (url.includes('/rest/v1/voc_cases')) {
+      const ids = url.match(/id=in\.\(([^)]*)\)/)?.[1].split(',').map(Number), date = url.match(/received_date=eq\.([\d-]+)/)?.[1];
+      return res(200, rows.filter(r => (ids ? ids.includes(r.id) : r.received_date === date)));
+    }
+    if (url.includes('/rest/v1/voc_slack_posts')) {
+      if (m === 'POST') { const b = JSON.parse(init.body); if (posts.has(b.voc_id)) return res(409, {}); posts.set(b.voc_id, null); return res(201); }
+      const id = Number(url.match(/voc_id=eq\.(\d+)/)[1]);
+      if (m === 'DELETE') posts.delete(id); else posts.set(id, JSON.parse(init.body).ts);
+      return res(204);
+    }
+    if (url.includes('/storage/')) return photoFail && url.endsWith('a.jpg') ? res(404, {}) : new Response(new Uint8Array(10));
+    if (url.endsWith('chat.postMessage')) { if (slackThrow) throw new Error('timeout'); return res(200, slackFail ? { ok: false, error: 'not_in_channel' } : { ok: true, ts: '1.5' }); }
+    if (url.endsWith('getUploadURLExternal')) return res(200, { ok: true, upload_url: 'https://up.test', file_id: 'F1' });
+    if (url === 'https://up.test' || url.endsWith('completeUploadExternal')) return res(200, { ok: true });
+    throw new Error('모르는 주소 ' + url);
+  };
+  return { f, posts, calls, slackCalls: () => calls.filter(c => c.url.includes('slack.com')) };
+}
+const go = (w, b) => run(parseRequest(b), env, 'user', w.f);
+
+test('글: 이름·전화 가림, 슬랙 기호 처리, 링크', () => {
+  const t = buildText(voc(9));
+  assert.ok(!t.includes('홍길동') && !t.includes('5678'));
+  assert.ok(t.includes('&lt;실밥&gt;') && t.includes('#/voc-list?id=9|'));
+});
+test('가리기: 치수·주문번호는 그대로', () => {
+  assert.equal(maskPersonal('가로 150 세로 200, 3cm'), '가로 150 세로 200, 3cm');
+  assert.equal(maskPersonal('01012345678 / 101동 1203호 / a@b.com / 02-123-4567'), '(전화번호) / (주소) / (이메일) / (전화번호)');
+});
+test('기본은 미리보기: 슬랙에 안 감', async () => {
+  const w = fake([voc(1)]); const r = await go(w, { items: [{ id: 1 }] });
+  assert.equal(r.results[0].result, '미리보기'); assert.equal(w.slackCalls().length, 0); assert.equal(w.posts.size, 0);
+});
+test('날짜로: 과실만, 리콜 상품 빼고, 사진 없이', async () => {
+  const w = fake([voc(1), voc(2, { voc_type: '반품/교환' }), voc(3, { product_name: '럭키 플레이트' }), voc(4, { received_date: '2026-12-20' })]);
+  const r = await go(w, { date: '2026-12-21', send: true });
+  assert.deepEqual(r.results.map(x => x.id), [1]); assert.equal(w.slackCalls().length, 1); assert.equal(w.posts.get(1), '1.5');
+});
+test('두 번 보내도 글은 하나', async () => {
+  const w = fake([voc(1)]); await go(w, { items: [{ id: 1 }], send: true });
+  const r = await go(w, { items: [{ id: 1 }], send: true });
+  assert.equal(r.results[0].result, '이미 보냄'); assert.equal(w.slackCalls().length, 1);
+});
+test('고른 사진만 댓글로', async () => {
+  const w = fake([voc(1)]); const r = await go(w, { items: [{ id: 1, photos: [2] }], send: true });
+  assert.equal(r.results[0].photos, 1);
+  assert.deepEqual(w.calls.filter(c => c.url.includes('/storage/')).map(c => c.url.slice(-5)), ['b.jpg']);
+  const d = JSON.parse(w.calls.find(c => c.url.endsWith('completeUploadExternal')).init.body);
+  assert.equal(d.thread_ts, '1.5'); assert.equal(d.channel_id, 'CTEST');
+});
+test('사진 하나 실패해도 글·나머지 사진은 감', async () => {
+  const w = fake([voc(1)], { photoFail: true }); const r = await go(w, { items: [{ id: 1, photos: [1, 2] }], send: true });
+  assert.equal(r.results[0].result, '보냄'); assert.equal(r.results[0].photos, 1); assert.equal(r.results[0].photo_errors.length, 1);
+});
+test('슬랙이 거절하면 다시 보낼 수 있음 / 응답이 없으면 막아 둠', async () => {
+  const a = fake([voc(1)], { slackFail: true }); assert.equal((await go(a, { items: [{ id: 1 }], send: true })).results[0].result, '실패'); assert.equal(a.posts.size, 0);
+  const b = fake([voc(1)], { slackThrow: true }); assert.equal((await go(b, { items: [{ id: 1 }], send: true })).results[0].result, '확인 필요'); assert.equal(b.posts.size, 1);
+});
+test('잘못된 요청·과실 아님·없는 VOC·21건', async () => {
+  for (const b of [{}, { date: '12/21' }, { items: [{ id: '1' }] }, { items: [{ id: 1 }, { id: 1 }] }, { date: '2026-12-21', items: [{ id: 1 }] }]) assert.throws(() => parseRequest(b));
+  const w = fake([voc(1, { voc_type: '배송' })]); const r = await go(w, { items: [{ id: 1 }, { id: 7 }], send: true });
+  assert.deepEqual(r.results.map(x => x.result), ['없는 VOC', '과실 아님']);
+  const many = fake(Array.from({ length: 21 }, (_, i) => voc(i + 1))); await assert.rejects(go(many, { date: '2026-12-21', send: true })); assert.equal(many.slackCalls().length, 0);
+});

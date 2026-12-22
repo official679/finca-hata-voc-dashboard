@@ -1,0 +1,155 @@
+// 과실 VOC → 슬랙 글 (Supabase Edge Function 'voc-slack', 2026-12-22 테스트 채널용)
+//   VOC 1건 = 슬랙 글 1개, 사진은 그 글의 댓글. 생산팀 답도 댓글로 → 글 번호(ts)를 voc_slack_posts에 저장(2분기 답글 자동 저장 때 씀)
+//   부르는 법(로그인한 직원만): POST { date: '2026-12-21' }              그날 접수된 과실 VOC, 글만
+//                              POST { items: [{ id: 901, photos: [1] }] } 고른 VOC, 사진은 고른 번호만(1부터)
+//     둘 다 기본 = 미리보기(안 보냄). 실제로 보낼 때만 send: true
+//   비밀값(Supabase > Edge Functions > Secrets, 코드·채팅에 적지 않기): SLACK_BOT_TOKEN, SLACK_CHANNEL_ID
+//   개인정보: 주문자·수령자·주문번호·처리 기록은 안 보냄. 사유 글은 이름·전화·이메일·동호수를 가림.
+//     사진은 송장이 찍혔는지 자동으로 모름 → 사람이 보고 고른 번호만 보냄
+
+const SITE = 'https://finca-hata-cx.netlify.app';
+const BUCKET = 'voc-photos';
+const MAX_POSTS = 20;   // 한 번에 너무 많이 올라가는 사고 막기
+// lib.jsx FAULT_TYPES·isFault, dailyreport.jsx HIDE_IN_REPORT와 같은 기준 (바꾸면 같이)
+const FAULT_TYPES = ['품질', '세탁·이염', '내구성'];
+export const isFault = (t: any) => FAULT_TYPES.includes(t) || String(t || '').includes('브랜드과실');
+const HIDE = /럭키\s*플레이트/;
+
+const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+export function maskPersonal(text: any, names: any[] = []) {
+  let s = String(text || '');
+  for (const n of names.map(x => String(x || '').trim()).filter(x => x.length >= 2)) s = s.split(n).join('(고객)');
+  return s
+    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '(이메일)')
+    .replace(/(?<!\d)(?:\+?82[-.\s]?)?0?1[016789][-.\s]?\d{3,4}[-.\s]?\d{4}(?!\d)/g, '(전화번호)')
+    .replace(/(?<!\d)0(?:2|[3-6]\d|50\d|70)[-.\s]\d{3,4}[-.\s]\d{4}(?!\d)/g, '(전화번호)')
+    .replace(/\d+\s*동\s*\d+\s*호/g, '(주소)');
+}
+
+export const productName = (c: any) => c.products?.product_name || c.product_name || '(상품 미입력)';
+
+export function buildText(c: any) {
+  const detail = maskPersonal(c.reason_detail, [c.orderer, c.receiver]).replace(/\s+/g, ' ').trim();
+  const why = [c.voc_type, c.reason_category].filter(Boolean).join(' · ');
+  return [
+    `🚨 *[${esc(c.brand)}] ${esc(productName(c))}*`,
+    c.option_text ? `• 옵션: ${esc(maskPersonal(c.option_text, [c.orderer, c.receiver]))}` : '',
+    `• 사유: ${esc(why)}`,
+    detail ? `• 내용: ${esc(detail.length > 300 ? detail.slice(0, 300) + '…' : detail)}` : '',
+    `• 접수: ${esc(c.received_date)}${c.platform ? ' · ' + esc(c.platform) : ''}`,
+    `<${SITE}/#/voc-list?id=${c.id}|대시보드에서 보기 (VOC #${c.id})>`,
+    '_확인한 내용은 이 글에 댓글로 남겨 주세요._',
+  ].filter(Boolean).join('\n');
+}
+
+export function parseRequest(b: any) {
+  if (b?.date !== undefined && b?.items !== undefined) throw new Error('date와 items 중 하나만 보내 주세요');
+  if (b?.date !== undefined) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(b.date)) throw new Error('date는 2026-12-21 모양이어야 해요');
+    return { date: b.date as string, items: null, send: b.send === true };
+  }
+  if (!Array.isArray(b?.items) || !b.items.length) throw new Error('date 또는 items가 필요해요');
+  const items = b.items.map((x: any) => ({ id: x?.id, photos: x?.photos ?? [] }));
+  const posInt = (n: any) => Number.isInteger(n) && n > 0;
+  if (items.some((x: any) => !posInt(x.id) || !Array.isArray(x.photos) || !x.photos.every(posInt))) throw new Error('items 모양: [{ id: 901, photos: [1] }]');
+  if (new Set(items.map((x: any) => x.id)).size !== items.length) throw new Error('같은 VOC가 두 번 들어 있어요');
+  return { date: null, items, send: b.send === true };
+}
+
+export async function run(req: any, env: any, userToken: string, f: typeof fetch = fetch) {
+  // DB·사진은 부른 직원의 로그인으로 읽음(관리자 키 안 씀, RLS 그대로)
+  const auth = { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${userToken}` };
+  const rest = async (path: string, init: any = {}) => {
+    const r = await f(`${env.SUPABASE_URL}/rest/v1/${path}`, { ...init, headers: { ...auth, 'Content-Type': 'application/json', ...(init.headers || {}) } });
+    return { status: r.status, ok: r.ok, text: await r.text() };
+  };
+  const must = (r: any, what: string) => { if (!r.ok) throw new Error(`${what} 실패 (${r.status}): ${r.text.slice(0, 200)}`); return r.text ? JSON.parse(r.text) : null; };
+  const slack = async (method: string, body: any, form = false) => {
+    const r = await f(`https://slack.com/api/${method}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json; charset=utf-8' },
+      body: form ? new URLSearchParams(body).toString() : JSON.stringify(body),
+    });
+    return await r.json();
+  };
+
+  const channel = env.SLACK_CHANNEL_ID || '';
+  if (req.send && (!channel || !env.SLACK_BOT_TOKEN)) throw new Error('SLACK_BOT_TOKEN·SLACK_CHANNEL_ID가 아직 없어요 (Secrets 확인)');
+
+  const cols = 'id,received_date,brand,platform,orderer,receiver,product_name,option_text,voc_type,reason_category,reason_detail,photos,products(product_name)';
+  const where = req.date ? `received_date=eq.${req.date}` : `id=in.(${req.items.map((x: any) => x.id).join(',')})`;
+  const rows: any[] = must(await rest(`voc_cases?select=${cols}&${where}&order=id`), 'VOC 읽기');
+
+  const results: any[] = [];
+  let targets = rows;
+  if (req.date) targets = rows.filter(c => isFault(c.voc_type) && !HIDE.test(productName(c)));
+  else {
+    for (const x of req.items) if (!rows.some(c => c.id === x.id)) results.push({ id: x.id, result: '없는 VOC' });
+    targets = rows.filter(c => { if (isFault(c.voc_type)) return true; results.push({ id: c.id, result: '과실 아님' }); return false; });
+  }
+  if (targets.length > MAX_POSTS) throw new Error(`한 번에 ${MAX_POSTS}건까지만 보내요 (지금 ${targets.length}건)`);
+
+  for (const c of targets) {
+    const text = buildText(c);
+    const pick: number[] = req.items?.find((x: any) => x.id === c.id)?.photos || [];
+    const all: string[] = c.photos || [];
+    if (pick.some(n => n > all.length)) { results.push({ id: c.id, result: '없는 사진 번호', photo_count: all.length }); continue; }
+    if (!req.send) { results.push({ id: c.id, result: '미리보기', text, photos: pick, photo_count: all.length }); continue; }
+
+    // 보내기 전에 자리부터 잡기: 두 번 눌러도 같은 채널에 글이 2개 생기지 않음
+    const claim = await rest('voc_slack_posts', { method: 'POST', body: JSON.stringify({ voc_id: c.id, channel }) });
+    if (claim.status === 409) { results.push({ id: c.id, result: '이미 보냄' }); continue; }
+    must(claim, '보낸 기록 저장');
+    const mine = `voc_slack_posts?voc_id=eq.${c.id}&channel=eq.${encodeURIComponent(channel)}`;
+
+    let sent: any;
+    try { sent = await slack('chat.postMessage', { channel, text, unfurl_links: false, unfurl_media: false }); }
+    catch (e: any) {   // 갔는지 모름 → 기록을 남겨 두 번 가는 것부터 막음
+      results.push({ id: c.id, result: '확인 필요', error: `슬랙 응답 없음, 채널에서 글이 있는지 확인: ${e.message}` }); continue;
+    }
+    if (!sent.ok) {
+      await rest(mine, { method: 'DELETE' });
+      results.push({ id: c.id, result: '실패', error: sent.error }); continue;
+    }
+    const out: any = { id: c.id, result: '보냄', ts: sent.ts, photos: 0 };
+    results.push(out);
+    const saved = await rest(mine, { method: 'PATCH', body: JSON.stringify({ ts: sent.ts }) });
+    if (!saved.ok) out.warning = '글은 갔지만 글 번호를 저장하지 못했어요';
+
+    // 사진은 하나 실패해도 글과 나머지 사진은 그대로
+    for (const n of pick) {
+      try {
+        const path = all[n - 1];
+        const img = await f(`${env.SUPABASE_URL}/storage/v1/object/authenticated/${BUCKET}/${path.split('/').map(encodeURIComponent).join('/')}`, { headers: auth });
+        if (!img.ok) throw new Error(`사진 읽기 ${img.status}`);
+        const bytes = await img.arrayBuffer();
+        const ext = (path.split('.').pop() || 'jpg').toLowerCase();
+        const up = await slack('files.getUploadURLExternal', { filename: `VOC${c.id}_${n}.${ext}`, length: String(bytes.byteLength) }, true);
+        if (!up.ok) throw new Error(up.error);
+        const put = await f(up.upload_url, { method: 'POST', body: bytes });
+        if (!put.ok) throw new Error(`사진 올리기 ${put.status}`);
+        const done = await slack('files.completeUploadExternal', { files: [{ id: up.file_id, title: `VOC #${c.id} 사진 ${n}` }], channel_id: channel, thread_ts: sent.ts });
+        if (!done.ok) throw new Error(done.error);
+        out.photos++;
+      } catch (e: any) { (out.photo_errors ||= []).push(`${n}번: ${e.message}`); }
+    }
+  }
+  return { sent: results.filter(r => r.result === '보냄').length, total: results.length, results };
+}
+
+const D = (globalThis as any).Deno;
+if (D) {
+  const cors = { 'Access-Control-Allow-Origin': SITE, 'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info', 'Access-Control-Allow-Methods': 'POST, OPTIONS' };
+  const reply = (status: number, body: any) => new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json; charset=utf-8' } });
+  D.serve(async (r: Request) => {
+    if (r.method === 'OPTIONS') return new Response('ok', { headers: cors });
+    if (r.method !== 'POST') return reply(405, { error: 'POST만 돼요' });
+    const env = Object.fromEntries(['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SLACK_BOT_TOKEN', 'SLACK_CHANNEL_ID'].map(k => [k, D.env.get(k)]));
+    const token = (r.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+    const me = token && await fetch(`${env.SUPABASE_URL}/auth/v1/user`, { headers: { apikey: env.SUPABASE_ANON_KEY!, Authorization: `Bearer ${token}` } });
+    if (!me || !me.ok) return reply(401, { error: '로그인이 필요해요' });
+    try { return reply(200, await run(parseRequest(await r.json()), env, token)); }
+    catch (e: any) { return reply(400, { error: e.message }); }
+  });
+}
