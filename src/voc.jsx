@@ -545,7 +545,7 @@ async function callVocSlack(body) {
 }
 // 처리 기록 중 슬랙 댓글로 들어온 것의 수 (voc-slack이 글 끝에 ' (슬랙)'을 붙임)
 const slackReplies = (c) => (Array.isArray(c.process_log) ? c.process_log : []).filter(l => / \(슬랙\)$/.test(l.text || '')).length;
-const slackPlain = (t) => String(t || '').replace(/<@[^>]*>/g, '@담당자').replace(/<!subteam[^>]*>/g, '@팀').replace(/<[^|>]*\|([^>]*)>/g, '🔗 $1')
+const slackPlain = (t) => String(t || '').replace(/^> /gm, '┃ ').replace(/<@[^>]*>/g, '@담당자').replace(/<!subteam[^>]*>/g, '@팀').replace(/<[^|>]*\|([^>]*)>/g, '🔗 $1')
   .replace(/[*_]/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
 function VocSlackPost({ vocCase }) {

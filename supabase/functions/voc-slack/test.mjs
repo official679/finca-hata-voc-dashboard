@@ -1,7 +1,7 @@
 // 가짜 DB·가짜 슬랙으로 시험: node --test supabase/functions/voc-slack/test.mjs  (진짜 슬랙·DB에 안 감)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { run, parseRequest, buildText, maskPersonal, shortDetail, ownerLine, parseOwners } from './index.ts';
+import { run, parseRequest, buildText, buildBlocks, maskPersonal, shortDetail, ownerLine, parseOwners } from './index.ts';
 
 const env = { SUPABASE_URL: 'https://db.test', SUPABASE_ANON_KEY: 'pub', SLACK_BOT_TOKEN: 'fake', SLACK_CHANNEL_ID: 'CTEST' };
 const voc = (id, o = {}) => ({ id, received_date: '2026-12-21', brand: '핀카', platform: '29CM', orderer: '홍길동', receiver: null, product_name: '테스트 이불', option_text: '네이비 / Q',
@@ -26,7 +26,7 @@ function fake(rows, { slackFail, slackThrow, photoFail } = {}) {
     }
     if (url.includes('/storage/')) return photoFail && url.endsWith('a.jpg') ? res(404, {}) : new Response(new Uint8Array(10));
     if (url.endsWith('chat.postMessage')) { if (slackThrow) throw new Error('timeout'); return res(200, slackFail ? { ok: false, error: 'not_in_channel' } : { ok: true, ts: '1.5' }); }
-    if (url.endsWith('getUploadURLExternal')) return res(200, { ok: true, upload_url: 'https://up.test', file_id: 'F1' });
+    if (url.endsWith('getUploadURLExternal')) return res(200, { ok: true, upload_url: 'https://up.test', file_id: 'F' + calls.filter(c => c.url.endsWith('getUploadURLExternal')).length });
     if (url === 'https://up.test' || url.endsWith('completeUploadExternal')) return res(200, { ok: true });
     throw new Error('모르는 주소 ' + url);
   };
@@ -64,6 +64,25 @@ test('고른 사진만 댓글로', async () => {
   const d = JSON.parse(w.calls.find(c => c.url.endsWith('completeUploadExternal')).init.body);
   assert.equal(d.thread_ts, '1.5'); assert.equal(d.channel_id, 'CTEST');
 });
+test('사진 여러 장은 댓글 하나에, 마지막에 실패하면 모두 실패로 알려 줌', async () => {
+  const done = (w) => w.calls.filter(c => c.url.endsWith('completeUploadExternal')).map(c => JSON.parse(c.init.body));
+  const w = fake([voc(1)]); const r = await go(w, { items: [{ id: 1, photos: [1, 2] }], send: true });
+  assert.equal(r.results[0].photos, 2); assert.equal(done(w).length, 1);
+  assert.deepEqual(done(w)[0].files.map(x => x.id), ['F1', 'F2']); assert.equal(done(w)[0].thread_ts, '1.5');
+  const bad = fake([voc(1)]), f = bad.f;
+  bad.f = async (url, init) => (url.endsWith('completeUploadExternal') ? new Response(JSON.stringify({ ok: false, error: 'x' })) : f(url, init));
+  const b = (await go(bad, { items: [{ id: 1, photos: [1, 2] }], send: true })).results[0];
+  assert.equal(b.result, '보냄'); assert.equal(b.photos, 0); assert.equal(b.photo_errors.length, 2);
+});
+test('글 모양: 상품·사유 → 고객 말 → 담당 → 작은 글씨, 빈 칸은 빠짐', async () => {
+  const b = buildBlocks(voc(1, { category: 'HM' }), owners, true);
+  assert.deepEqual(b.map(x => x.type), ['section', 'section', 'section', 'context']);
+  assert.ok(b[0].text.text.includes('테스트 이불') && b[0].text.text.includes('박음질불량') && b[1].text.text.startsWith('> ') && b[2].text.text.includes('<@UA>'));
+  assert.ok(!/홍길동|5678/.test(JSON.stringify(b)));
+  assert.deepEqual(buildBlocks(voc(1, { reason_detail: null, option_text: null })).map(x => x.type), ['section', 'context']);
+  const w = fake([voc(1)]); await go(w, { items: [{ id: 1 }], send: true });
+  assert.equal(JSON.parse(w.slackCalls()[0].init.body).blocks.length, 3);
+});
 test('사진 하나 실패해도 글·나머지 사진은 감', async () => {
   const w = fake([voc(1)], { photoFail: true }); const r = await go(w, { items: [{ id: 1, photos: [1, 2] }], send: true });
   assert.equal(r.results[0].result, '보냄'); assert.equal(r.results[0].photos, 1); assert.equal(r.results[0].photo_errors.length, 1);
@@ -87,7 +106,7 @@ test('내용은 고객 말만 짧게', () => {
   assert.equal(shortDetail('[리뷰 ★3] 보푸라기 올라와요'), '보푸라기 올라와요');
   assert.equal(shortDetail('직접 쓴 내용'), '직접 쓴 내용');
   const long = shortDetail('하얀 반점이 있어요 '.repeat(20)); assert.ok(long.length <= 81 && long.endsWith('…'));
-  assert.ok(!buildText(voc(1, { reason_detail: '[교환 불량·파손] 파트너부담 > 상품파손/상품불량' })).includes('내용:'));
+  assert.ok(!buildText(voc(1, { reason_detail: '[교환 불량·파손] 파트너부담 > 상품파손/상품불량' })).includes('\n> '));
 });
 const owners = { prod: 'SPROD', me: 'UME', md: { '핀카 HM': ['UA', 'UB'], '하타 *': ['UC'] }, names: { UA: '가', UB: '나', UC: '다' } };
 test('담당자: 테스트는 나만 태그, 이름은 글자로', () => {

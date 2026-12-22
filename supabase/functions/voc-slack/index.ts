@@ -1,5 +1,5 @@
 // 과실 VOC → 슬랙 글 (Supabase Edge Function 'voc-slack', 2026-12-22 테스트 채널용)
-//   VOC 1건 = 슬랙 글 1개, 사진은 그 글의 댓글. 생산팀 답도 댓글로 → 글 번호(ts)를 voc_slack_posts에 저장(2분기 답글 자동 저장 때 씀)
+//   VOC 1건 = 슬랙 글 1개, 사진은 그 글의 댓글 하나에 모아서. 생산팀 답도 댓글로 → 글 번호(ts)를 voc_slack_posts에 저장(2분기 답글 자동 저장 때 씀)
 //   부르는 법(로그인한 직원만): POST { date: '2026-12-21' }              그날 접수된 과실 VOC, 글만
 //                              POST { items: [{ id: 901, photos: [1] }] } 고른 VOC, 사진은 고른 것만(번호 1부터 또는 저장 경로)
 //     둘 다 기본 = 미리보기(안 보냄). 실제로 보낼 때만 send: true
@@ -86,19 +86,29 @@ export function ownerLine(c: any, owners: any, live: boolean) {
   return `<@${owners.me}> (테스트: 원래는 ${esc(who)} + 생산팀 태그)`;
 }
 
-export function buildText(c: any, owners: any = null, live = false) {
-  const detail = shortDetail(maskPersonal(c.reason_detail, [c.orderer, c.receiver]));   // 가린 다음에 자름
+// 글 모양 (2026-12-22 사용자 '눈에 안 읽힌다'): 상품·사유 → 고객 말(인용) → 담당자 → 작은 회색 글씨(접수·링크·안내)
+export function buildParts(c: any, owners: any = null, live = false) {
+  const people = [c.orderer, c.receiver];
+  const detail = shortDetail(maskPersonal(c.reason_detail, people));   // 가린 다음에 자름
   const why = [c.voc_type, c.reason_category].filter(Boolean).join(' · ');
-  return [
-    ownerLine(c, owners, live),
-    `🚨 *[${esc(c.brand)}] ${esc(productName(c))}*`,
-    c.option_text ? `• 옵션: ${esc(maskPersonal(c.option_text, [c.orderer, c.receiver]))}` : '',
-    `• 사유: ${esc(why)}`,
-    detail ? `• 내용: ${esc(detail)}` : '',
-    `• 접수: ${esc(c.received_date)}${c.platform ? ' · ' + esc(c.platform) : ''}`,
-    `<${SITE}/#/voc-list?id=${c.id}|대시보드에서 보기 (VOC #${c.id})>`,
-    '_확인한 내용은 이 글에 댓글로 남겨 주세요._',
-  ].filter(Boolean).join('\n');
+  const option = maskPersonal(c.option_text, people).replace(/\s+/g, ' ').trim();
+  const owner = ownerLine(c, owners, live);
+  return {
+    head: `🚨 *[${esc(c.brand)}] ${esc(productName(c))}*\n${[why && `*${esc(why)}*`, option && `옵션: ${esc(option)}`].filter(Boolean).join('\n')}`.trim(),
+    quote: detail ? `> ${esc(detail)}` : '',
+    owner: owner ? `담당: ${owner}` : '',
+    foot: [`${esc(c.received_date)} 접수`, c.platform ? esc(c.platform) : '', `<${SITE}/#/voc-list?id=${c.id}|대시보드에서 보기 (VOC #${c.id})>`, '확인한 내용은 댓글로 남겨 주세요'].filter(Boolean).join(' · '),
+  };
+}
+// 알림·대시보드 미리보기용 글 (채널에는 buildBlocks 모양으로 보임)
+export function buildText(c: any, owners: any = null, live = false) {
+  const p = buildParts(c, owners, live);
+  return [p.head, p.quote, p.owner, p.foot].filter(Boolean).join('\n');
+}
+export function buildBlocks(c: any, owners: any = null, live = false) {
+  const p = buildParts(c, owners, live);
+  const md = (text: string) => ({ type: 'mrkdwn', text });
+  return [...[p.head, p.quote, p.owner].filter(Boolean).map(t => ({ type: 'section', text: md(t) })), { type: 'context', elements: [md(p.foot)] }];
 }
 
 // ---------- 슬랙 댓글 → VOC 처리 기록 ----------
@@ -183,7 +193,7 @@ export async function run(req: any, env: any, userToken: string, f: typeof fetch
   if (targets.length > MAX_POSTS) throw new Error(`한 번에 ${MAX_POSTS}건까지만 보내요 (지금 ${targets.length}건)`);
 
   for (const c of targets) {
-    const text = buildText(c, owners, live);
+    const text = buildText(c, owners, live), blocks = buildBlocks(c, owners, live);
     const all: string[] = c.photos || [];
     // 화면은 경로로 보냄: 고르는 사이 사진 순서가 바뀌어도 다른 사진(송장)이 올라가지 않게
     const pick: number[] = (req.items?.find((x: any) => x.id === c.id)?.photos || []).map((x: any) => (typeof x === 'string' ? all.indexOf(x) + 1 : x));
@@ -200,7 +210,7 @@ export async function run(req: any, env: any, userToken: string, f: typeof fetch
     const mine = `voc_slack_posts?voc_id=eq.${c.id}&channel=eq.${encodeURIComponent(channel)}`;
 
     let sent: any;
-    try { sent = await slack('chat.postMessage', { channel, text, unfurl_links: false, unfurl_media: false }); }
+    try { sent = await slack('chat.postMessage', { channel, text, blocks, unfurl_links: false, unfurl_media: false }); }
     catch (e: any) {   // 갔는지 모름 → 기록을 남겨 두 번 가는 것부터 막음
       results.push({ id: c.id, result: '확인 필요', error: `슬랙 응답 없음, 채널에서 글이 있는지 확인: ${e.message}` }); continue;
     }
@@ -213,7 +223,9 @@ export async function run(req: any, env: any, userToken: string, f: typeof fetch
     const saved = await rest(mine, { method: 'PATCH', body: JSON.stringify({ ts: sent.ts }) });
     if (!saved.ok) out.warning = '글은 갔지만 글 번호를 저장하지 못했어요';
 
-    // 사진은 하나 실패해도 글과 나머지 사진은 그대로
+    // 사진은 댓글 하나에 모아서(나란히 보이게, 2026-12-22 사용자). 하나 실패해도 글과 나머지 사진은 그대로
+    const files: any[] = [];
+    const failed = (n: number, e: any) => (out.photo_errors ||= []).push(`${n}번: ${e.message}`);
     for (const n of pick) {
       try {
         const path = all[n - 1];
@@ -225,10 +237,15 @@ export async function run(req: any, env: any, userToken: string, f: typeof fetch
         if (!up.ok) throw new Error(up.error);
         const put = await f(up.upload_url, { method: 'POST', body: bytes });
         if (!put.ok) throw new Error(`사진 올리기 ${put.status}`);
-        const done = await slack('files.completeUploadExternal', { files: [{ id: up.file_id, title: `VOC #${c.id} 사진 ${n}` }], channel_id: channel, thread_ts: sent.ts });
+        files.push({ n, id: up.file_id });
+      } catch (e: any) { failed(n, e); }
+    }
+    if (files.length) {
+      try {
+        const done = await slack('files.completeUploadExternal', { files: files.map(x => ({ id: x.id, title: `VOC #${c.id} 사진 ${x.n}` })), channel_id: channel, thread_ts: sent.ts });
         if (!done.ok) throw new Error(done.error);
-        out.photos++;
-      } catch (e: any) { (out.photo_errors ||= []).push(`${n}번: ${e.message}`); }
+        out.photos = files.length;
+      } catch (e: any) { for (const x of files) failed(x.n, e); }
     }
   }
   return { sent: results.filter(r => r.result === '보냄').length, total: results.length, results };
