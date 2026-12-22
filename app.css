@@ -621,3 +621,10 @@ a.todo-kpi .kpi-sub { color: var(--primary); }
 .slack-photo { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 13px; cursor: pointer; }
 .slack-photo input { width: auto; }
 .slack-actions { display: flex; gap: 6px; margin-top: 10px; }
+
+/* VOC 목록: 남는 너비는 맨 끝 빈 칸(.fill)이 가져가 앞 칸들이 붙어 보이게 (2026-12-22) */
+.voc-table .prod { min-width: 240px; width: 420px; max-width: 420px; }
+.voc-table .cnt { width: 44px; text-align: center; padding-left: 6px; padding-right: 6px; font-variant-numeric: tabular-nums; }
+.voc-table .fill { width: 100%; padding: 0; }
+.voc-table .prod .ellipsis { max-width: 100%; }
+@media (max-width: 1450px) { .voc-table .prod { width: 260px; max-width: 260px; } }

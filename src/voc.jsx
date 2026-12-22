@@ -753,9 +753,9 @@ function VocListPage({ initialFilter }) {
       {/* ③ 목록: 분류·플랫폼은 상품명 아래, VOC 구분은 사유 아래, 담당 부서·후속 조치는 진행 아래 작게 */}
       <div className="card" style={{ padding: 0 }}>
         <div className="table-wrap">
-          <table className="table">
+          <table className="table voc-table">
             <thead>
-              <tr><th>접수일</th><th>주문번호</th><th>고객명</th><th>상품</th><th>사유</th><th>진행</th><th>처리자</th><th title="사진 수">📷</th><th title="슬랙 댓글 수">💬</th></tr>
+              <tr><th>접수일</th><th>주문번호</th><th>고객명</th><th>상품</th><th>사유</th><th>진행</th><th>처리자</th><th className="cnt" title="사진 수">📷</th><th className="cnt" title="슬랙 댓글 수">💬</th><th className="fill" /></tr>
             </thead>
             <tbody>
               {rows.slice((cur - 1) * PAGE_SIZE, cur * PAGE_SIZE).map(c => {
@@ -767,7 +767,7 @@ function VocListPage({ initialFilter }) {
                     <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(c.received_date)}{tab === 'all' || !f.brand ? <div className="muted" style={{ fontSize: 12 }}>{c.brand}</div> : null}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>{c.order_no || '-'}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>{c.orderer || '-'}</td>
-                    <td style={{ minWidth: 240, maxWidth: 420 }}>
+                    <td className="prod">
                       <div className="ellipsis" title={caseProductName(c, productById)}>{c.consult_method === '리뷰' && <span className="chip chip-amber" style={{ marginRight: 6 }} title={c.note || '리뷰에서 등록'}>⭐ 리뷰</span>}{caseProductName(c, productById)}</div>
                       <div className="muted" style={{ fontSize: 12, marginTop: 2, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                         {/* 29CM 옵션은 길어서 옆 '사유' 칸을 덮음 → 칸 너비에서 자르고 전체는 마우스를 올리면 */}
@@ -780,8 +780,9 @@ function VocListPage({ initialFilter }) {
                     <td style={{ whiteSpace: 'nowrap', maxWidth: 220 }}><StatusChip status={c.status} />{follow.length > 0 && <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>{follow.join(' · ')}</div>}
                       {lastLog && <div className="muted ellipsis" style={{ fontSize: 12 }} title={logNote(c.process_log)}>최근: {lastLog.dept ? lastLog.dept + ' ' : ''}{lastLog.text}</div>}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>{c.handler || '-'}</td>
-                    <td className="num">{(c.photos || []).length || ''}</td>
-                    <td className="num">{slackReplies(c) || ''}</td>
+                    <td className="cnt">{(c.photos || []).length || ''}</td>
+                    <td className="cnt">{slackReplies(c) || ''}</td>
+                    <td className="fill" />
                   </tr>
                 );
               })}
