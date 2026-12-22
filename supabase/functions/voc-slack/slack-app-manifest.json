@@ -1,6 +1,6 @@
 {
   "display_information": { "name": "CX VOC Alert", "description": "과실 VOC를 슬랙에 알려요" },
   "features": { "bot_user": { "display_name": "CX VOC Alert", "always_online": false } },
-  "oauth_config": { "scopes": { "bot": ["chat:write", "files:write"] } },
+  "oauth_config": { "scopes": { "bot": ["chat:write", "files:write", "groups:history", "users:read"] } },
   "settings": { "org_deploy_enabled": false, "socket_mode_enabled": false, "token_rotation_enabled": false }
 }

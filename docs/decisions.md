@@ -196,12 +196,13 @@ CLAUDE.md에서 옮긴 기능별 상세 결정·이력입니다(2026-10-29 다�
 ## 슬랙 연결 (과실 VOC 알림, 2026-12-22 시작)
 - **방식 (사용자 결정)**: 과실 VOC 1건 = 슬랙 글 1개, 생산팀은 그 글에 댓글. **지금은 테스트 채널용만**, 진짜 VOC 채널은 1월. 데일리 리포트는 지금처럼 손으로 올림.
 - 코드 = `supabase/functions/voc-slack/index.ts`(Supabase 서버 함수, 대시보드 화면은 안 바뀜) + 54 SQL `voc_slack_posts`(중복 막기·글 번호 저장 → 2분기 댓글 자동 저장 때 씀). 시험 = `node --test supabase/functions/voc-slack/test.mjs`(가짜 DB·슬랙).
-- 봇 토큰·채널 ID는 Supabase Secrets에만(`SLACK_BOT_TOKEN`·`SLACK_CHANNEL_ID`). 저장소·채팅에 적지 않기. 봇 권한 = chat:write·files:write 두 개(`slack-app-manifest.json`).
+- 봇 토큰·채널 ID는 Supabase Secrets에만(`SLACK_BOT_TOKEN`·`SLACK_CHANNEL_ID`). 저장소·채팅에 적지 않기. 봇 권한 = chat:write·files:write + 댓글용 groups:history·users:read(`slack-app-manifest.json`).
 - 개인정보: 주문자·수령자·주문번호·처리 기록은 안 보냄, 사유 글의 이름·전화·이메일·동호수는 가림(도로명 주소는 자동으로 못 가림). **사진은 송장이 찍혔는지 자동으로 모름 → 사람이 고른 번호만 보냄.**
 - 기본은 미리보기, `send: true`일 때만 보냄. 한 번에 20건까지, 럭키 플레이트 리콜은 날짜로 보낼 때 뺌(dailyreport.jsx HIDE_IN_REPORT와 같이 고치기).
 - **12/22 테스트 성공**: 54 SQL 실행·함수 배포·Secrets 2개(테스트 채널 cx-voc-테스트) → VOC 1040 글 1개 + 사진 3장 댓글 올라감, 다시 보내면 '이미 보냄'. 로그인 없이·공개 키만으로 부르면 401. 함수 설정 'Verify JWT with legacy secret'은 **켜진 그대로**: 배포 직후 직원 로그인도 401(UNAUTHORIZED_ASYMMETRIC_JWT)이었다가 설정을 안 바꿨는데 풀림(원인 모름). 다시 401이 나면 이 설정부터 보기(끄는 건 사용자가 12/22 허락함, 로그인 확인은 함수 코드도 직접 함).
 - **글 모양 (12/22 사용자)**: 내용 = 고객이 쓴 말만 80자 안쪽(`shortDetail`), '[교환 불량·파손] 파트너부담 > 상품파손/상품불량 / ' 같은 앞부분은 뺌. 전체는 대시보드 링크로.
-- **담당자 태그 (12/22 사용자)**: 생산팀은 사람 말고 **슬랙 팀 태그**(퇴사·입사해도 그대로), MD는 상품 대분류로 자동(핀카 HM·KC·WR/SW/AC, 하타 전체, 2027 PJ 시트 '셀조직' 탭 기준). 분류가 없거나 콜라보(CO)면 MD 대신 진아님. 담당표 = Supabase Secrets `SLACK_OWNERS`(JSON, 저장소가 공개라 이름·ID는 안 적음). **한글은 `\uXXXX`로 바꿔 저장**(그대로 넣었더니 한 글자 깨짐). 담당 MD가 바뀌면 여기만 고침. `SLACK_TAG_LIVE`를 'on'으로 넣기 전엔 진아님만 진짜 태그, 담당자는 글자로만. 슬랙 댓글 → 처리 기록 자동 붙이기는 아직(봇에 댓글 읽기 권한 필요).
+- **담당자 태그 (12/22 사용자)**: 생산팀은 사람 말고 **슬랙 팀 태그**(퇴사·입사해도 그대로), MD는 상품 대분류로 자동(핀카 HM·KC·WR/SW/AC, 하타 전체, 2027 PJ 시트 '셀조직' 탭 기준). 분류가 없거나 콜라보(CO)면 MD 대신 진아님. 담당표 = Supabase Secrets `SLACK_OWNERS`(JSON, 저장소가 공개라 이름·ID는 안 적음). **한글은 `\uXXXX`로 바꿔 저장**(그대로 넣었더니 한 글자 깨짐). 담당 MD가 바뀌면 여기만 고침. `SLACK_TAG_LIVE`를 'on'으로 넣기 전엔 진아님만 진짜 태그, 담당자는 글자로만.
+- **슬랙 댓글 → VOC 처리 기록 (12/22, 가짜 데이터로만 시험)**: 대시보드를 열 때 + 10분마다 `voc-slack`에 `{ sync: true }`(lib.jsx useAppData) → 봇이 올린 글(45일 안)의 새 댓글을 부서·이름과 함께 처리 기록 끝에 붙임. 부서 = 슬랙 이름 '이름_부서/직급'(MD·디자인 = 상품). 가져온 위치 `voc_slack_posts.last_reply_ts` → 두 번 안 붙고, 지운 기록이 다시 안 생김. 그사이 누가 VOC를 고쳤으면 다음 번에. 가져온 뒤 슬랙에서 고치거나 지운 댓글은 반영 안 됨. **켜는 순서**: 봇 권한 `groups:history`·`users:read` 추가 → 앱 다시 설치 → 55 SQL → 함수 다시 배포 → lib.jsx 푸시. 진짜 채널이 공개 채널이면 `channels:history`도 필요.
 - 1월 전에 정할 것: 보내는 때(매일 정해진 시각 자동 / 버튼), 사진 고르는 방법, 오배송/누락도 보낼지(지금은 과실 기준 = 품질·세탁·이염·내구성만).
 
 ### 앞으로 할 일 (급하지 않음, 새 기능보다 줄이고 다듬기)

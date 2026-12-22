@@ -105,3 +105,50 @@ test('담당표가 없으면 태그 없이, 잘못되면 보내기 전에 멈춤
   const w2 = fake([voc(1, { category: 'HM' })]); await run(parseRequest({ items: [{ id: 1 }], send: true }), { ...env, SLACK_OWNERS: JSON.stringify(owners) }, 'user', w2.f);
   const sent = JSON.parse(w2.slackCalls()[0].init.body).text; assert.ok(sent.includes('<@UME>') && !sent.includes('SPROD'));
 });
+
+// ---------- 댓글 가져오기 ----------
+const day = 86400, now = Math.floor(Date.now() / 1000), T = (n) => `${now - day + n}.000100`;
+function fakeSync({ replies, c = {}, last = null, stale = false, scope = true }) {
+  const row = { id: 1, received_date: '2026-12-21', process_log: [], note: null, department: null, ...c }, post = { voc_id: 1, ts: T(0), last_reply_ts: last }; const rpc = [], methods = [];
+  const names = { UP: '박테스_생산/과장', UM: '최테스_키친MD/대리', UX: '대표님' };
+  const f = async (url, init = {}) => {
+    const res = (b) => new Response(JSON.stringify(b), { status: 200 });
+    if (url.includes('voc_slack_posts?')) return res([{ ...post }]);
+    if (url.includes('code_items')) return res(['CX', '상품', '물류', '마케팅', '생산팀'].map(label => ({ label })));
+    if (url.includes('voc_cases')) return res([{ ...row }]);
+    if (url.includes('rpc/')) { const b = JSON.parse(init.body); rpc.push(b); if (stale) return res(false); if (b.p_new_log) Object.assign(row, { process_log: b.p_new_log, note: b.p_note, department: b.p_department }); post.last_reply_ts = b.p_last; return res(true); }
+    const m = url.split('/api/')[1], q = new URLSearchParams(init.body); methods.push(m);
+    if (!scope) return res({ ok: false, error: 'missing_scope', needed: 'groups:history' });
+    if (m === 'conversations.history') return res({ ok: true, messages: [{ ts: T(0), latest_reply: replies.at(-1)?.ts }, { ts: T(5), latest_reply: T(9) }] });
+    if (m === 'conversations.replies') return res({ ok: true, messages: [{ ts: T(0), text: '원글', bot_id: 'B' }, ...replies] });
+    if (m === 'users.info') return res({ ok: true, user: { profile: { display_name: names[q.get('user')] } } });
+    throw new Error(m);
+  };
+  return { f, row, post, rpc, methods };
+}
+const sync = (w) => run(parseRequest({ sync: true }), env, 'user', w.f);
+
+test('댓글: 부서·이름·날짜로 붙고, 다시 불러도 한 번만', async () => {
+  const w = fakeSync({ replies: [{ ts: T(1), bot_id: 'B', user: 'UB', files: [1] }, { ts: T(2), user: 'UP', text: '업체에 <https://a.b|확인> 중 &amp; 010-1234-5678' }, { ts: T(3), user: 'UM', text: '<@UP> 감사합니다', files: [1, 2] }] });
+  assert.deepEqual(await sync(w), { added: 2, voc_ids: [1] });
+  assert.equal(w.row.process_log[0].dept, '생산팀'); assert.equal(w.row.process_log[0].text, '업체에 확인 중 & (전화번호) — 박테스 (슬랙)');
+  assert.equal(w.row.process_log[1].dept, '상품'); assert.equal(w.row.process_log[1].text, '@박테스 감사합니다 (슬랙에 파일 2개) — 최테스 (슬랙)');
+  assert.equal(w.row.department, '생산팀, 상품'); assert.match(w.row.note, /^\d\d\.\d\d\.\d\d 생산팀: 업체에/);
+  assert.equal((await sync(w)).added, 0); assert.equal(w.row.process_log.length, 2);
+});
+test('댓글: 있던 기록·예전 메모는 그대로 두고 뒤에 붙음', async () => {
+  const a = fakeSync({ replies: [{ ts: T(2), user: 'UP', text: '확인' }], c: { process_log: [{ d: '2026-12-21', dept: '물류', text: '재발송' }] } }); await sync(a);
+  assert.deepEqual(a.row.process_log.map(x => x.dept), ['물류', '생산팀']);
+  const b = fakeSync({ replies: [{ ts: T(2), user: 'UX', text: '확인' }], c: { note: '예전 메모' } }); await sync(b);
+  assert.deepEqual(b.row.process_log.map(x => [x.dept, x.text]), [['CX', '예전 메모'], ['', '확인 — 대표님 (슬랙)']]);
+});
+test('댓글: 봇 사진만 있으면 VOC는 안 바꾸고 위치만 옮김', async () => {
+  const w = fakeSync({ replies: [{ ts: T(1), bot_id: 'B', user: 'UB', files: [1] }] });
+  assert.equal((await sync(w)).added, 0); assert.equal(w.rpc[0].p_new_log, null); assert.equal(w.post.last_reply_ts, T(1));
+});
+test('댓글: 그사이 누가 고쳤으면 안 붙이고, 권한 없으면 오류로 알려 줌', async () => {
+  const w = fakeSync({ replies: [{ ts: T(2), user: 'UP', text: '확인' }], stale: true });
+  assert.deepEqual(await sync(w), { added: 0, voc_ids: [] }); assert.equal(w.post.last_reply_ts, null);
+  await assert.rejects(sync(fakeSync({ replies: [{ ts: T(2) }], scope: false })), /groups:history/);
+  assert.throws(() => parseRequest({ sync: true, send: true }));
+});
