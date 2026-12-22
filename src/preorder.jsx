@@ -18,11 +18,20 @@ const ymd = (v) => {
 const intOr = (v) => { const n = parseInt(String(v ?? '').replace(/[^\d-]/g, ''), 10); return Number.isFinite(n) ? n : null; };
 // 하타 상품 줄 = 예약배송에서 뺌 (2026-12-22 사용자 요청): 하타 주문은 CJ 출고인데 매출 등록으로 오클릭 미출고 파일에 섞여 들어옴
 const isHataLine = (l) => /^HT/i.test(l.barcode || '') || /^(\(SET\)\s*)?(HaTA|하타)(?![a-z])/i.test(l.product_name || '');
-// 단, 하타 상품이 '예약상품 일정'에 등록되면 그 상품이 든 주문은 보여 줌 (주문 단위 = 같이 산 하타 상품도 같이)
-const dropHata = (lines, products) => {
+// 화면에서 숨기는 주문 (CX가 안내할 주문이 아님, 2026-12-22). DB에는 그대로 저장 → 출고완 처리는 숨긴 주문도 똑같이 됨
+//   하타 = 예약상품 일정에 등록한 하타 상품이 든 주문은 보여 줌 (주문 단위)
+//   본사출고(샘플·협찬·시딩) · 남은(출고대기) 상품이 맞춤 제작뿐인 주문
+const hideNotOurs = (lines, products) => {
   const codes = productCodeMap(products);
   const keep = new Set(lines.filter(l => isHataLine(l) && codes.has(l.barcode)).map(l => l.order_no));
-  return lines.filter(l => !isHataLine(l) || keep.has(l.order_no));
+  const shown = lines.filter(l => !/^\s*본사출고/.test(l.seller || '') && (!isHataLine(l) || keep.has(l.order_no)));
+  const byOrder = new Map();
+  shown.forEach(l => { if (!byOrder.has(l.order_no)) byOrder.set(l.order_no, []); byOrder.get(l.order_no).push(l); });
+  const custom = new Set([...byOrder].filter(([, ls]) => {
+    const open = ls.filter(l => l.status === '출고대기');
+    return (open.length ? open : ls).every(l => /맞춤\s*제작/.test(l.product_name || ''));
+  }).map(([no]) => no));
+  return shown.filter(l => !custom.has(l.order_no));
 };
 const sellerLabel = (s) => String(s || '').replace(/^\s*\d+\.\s*/, '').trim() || '-';
 const maxDate = (ds) => ds.filter(Boolean).sort().pop() || null;
@@ -231,7 +240,8 @@ function usePreorder() {
       db.from('preorder_memos').select('order_key,log').then(r => r.data || []),   // 28 SQL 전이면 빈 목록
     ]);
     const memos = new Map(memoRows.map(m => [m.order_key, Array.isArray(m.log) ? m.log : []]));
-    setState({ products, lines: dropHata([...open, ...cancelled, ...shipped], products), uploads, memos });
+    const allLines = [...open, ...cancelled, ...shipped];   // 파일 올리기는 숨긴 주문까지 전부 비교
+    setState({ products, allLines, lines: hideNotOurs(allLines, products), uploads, memos });
   }, []);
   useEffect(() => { load().catch(e => setState(s => ({ ...s, error: e.message || String(e) }))); }, [load]);
   return [state, load];
@@ -249,7 +259,7 @@ function usePreorderPending() {
       fetchAll(() => db.from('preorder_lines').select('*').eq('status', '출고대기').order('id')),
     ]).then(([products, lines]) => {
       if (!alive) return;
-      const orders = enrichPreorder(dropHata(lines, products), productCodeMap(products),giftCodesFrom(giftKey.split('\n')));
+      const orders = enrichPreorder(hideNotOurs(lines, products), productCodeMap(products),giftCodesFrom(giftKey.split('\n')));
       setState({ pending: orders.filter(o => o.pending).length, open: orders.length, delayed: orders.filter(o => o.preLines.some(l => l.need > 0)).length });
     }).catch(() => alive && setState({ error: true }));
     return () => { alive = false; };
@@ -338,7 +348,7 @@ async function upsertChunks(table, rows, onConflict) {
 
 // ---------- 화면 ----------
 function PreorderPage() {
-  const [{ products, lines, uploads, memos, error }, reload] = usePreorder();
+  const [{ products, lines, allLines, uploads, memos, error }, reload] = usePreorder();
   const { codeOptions } = useApp();
   const toast = useToast();
   const giftOptions = codeOptions ? codeOptions('preorder_gift') : [];
@@ -413,7 +423,7 @@ function PreorderPage() {
       {tab === 'todo' && <PreorderAllOrders key="todo" orders={pending} onOpen={setOpenOrder} reload={reload} todo />}
       {tab === 'orders' && <PreorderAllOrders key={`orders-${preset}`} orders={orders} onOpen={setOpenOrder} reload={reload} initLow={preset === 'low'} />}
       {tab === 'products' && <PreorderProducts products={products} lines={lines} productByCode={productByCode} onEdit={setEditProduct} reload={reload} />}
-      {tab === 'upload' && <PreorderUpload lines={lines} products={products} uploads={uploads} reload={reload} />}
+      {tab === 'upload' && <PreorderUpload lines={allLines} products={products} uploads={uploads} reload={reload} />}
       {tab === 'guide' && <PreorderGuide />}
 
       {current && <PreorderOrderPanel order={current} onClose={() => setOpenOrder(null)} reload={reload} giftOptions={giftOptions} />}
@@ -1104,9 +1114,7 @@ function PreorderUpload({ lines, products, uploads, reload }) {
       let current = lines;
       if (lineSheets.length === 1) {
         setBusy('예약주문 반영 중...');
-        // 같은 파일로 방금 등록한 예약상품도 보게 일정은 새로 읽음
-        const nowProducts = productSheets.length ? await fetchAll(() => db.from('preorder_products').select('*').order('id')) : products;
-        const fileLines = dropHata(toPreorderLines(lineSheets[0]), nowProducts);
+        const fileLines = toPreorderLines(lineSheets[0]);
         const ex = new Map(lines.map(l => [l.line_key, l]));
         const splitByOrder = new Map();
         lines.forEach(l => { if (l.split && !splitByOrder.has(l.order_no)) splitByOrder.set(l.order_no, l.split); });
@@ -1127,7 +1135,7 @@ function PreorderUpload({ lines, products, uploads, reload }) {
         const fileKeys = new Set(fileLines.map(l => l.line_key));
         const goneLineIds = openLines.filter(l => fileOrders.has(l.order_no) && !fileKeys.has(l.line_key)).map(l => l.id);
         const fileSellers = new Set(fileLines.map(l => l.seller));
-        const missingSellers = [...new Set(openLines.map(l => l.seller).filter(s => s && !fileSellers.has(s)))];
+        const missingSellers = [...new Set(hideNotOurs(openLines, products).map(l => l.seller).filter(s => s && !fileSellers.has(s)))];
         let doShip = gone.length > 0 || goneLineIds.length > 0;
         if (doShip && missingSellers.length) doShip = confirm(`이전에 있던 판매처가 이번 파일에 한 건도 없어요: ${missingSellers.map(sellerLabel).join(', ')}\n실제로 전부 출고된 게 맞으면 [확인], 원본을 다시 확인하려면 [취소]\n(취소해도 주문 내용은 반영돼요. 출고완 처리만 건너뜀)`);
         if (doShip && openLines.length && fileLines.length < openLines.length * PREORDER_SHIP_SAFETY) doShip = confirm(`이번 파일 줄 수(${fileLines.length})가 이전(${openLines.length})보다 너무 적어요.\n원본을 덜 복사했다면 주문이 잘못 출고완 처리될 수 있어요. 그래도 출고완 처리할까요?`);
@@ -1201,7 +1209,7 @@ function PreorderUpload({ lines, products, uploads, reload }) {
           </div>
         </div>
         <ul className="hint" style={{ marginTop: 12, lineHeight: 1.8, paddingLeft: 18 }}>
-          <li><b>오클릭 예약주문</b>: 첫 줄에 {PREORDER_FORMATS[0].headers.join(' · ')} 칸이 있는 파일 (구글시트 A~L열에 붙여넣던 원본). 올릴 때마다 <b>파일에 없는 주문은 출고완</b>으로 바뀌어요(주문은 남고 상품만 빠진 줄도 그 줄만 출고완). <b>하타 주문은 자동으로 빼요</b>(예약상품 일정에 등록한 하타 상품의 주문은 보여요).{' '}
+          <li><b>오클릭 예약주문</b>: 첫 줄에 {PREORDER_FORMATS[0].headers.join(' · ')} 칸이 있는 파일 (구글시트 A~L열에 붙여넣던 원본). 올릴 때마다 <b>파일에 없는 주문은 출고완</b>으로 바뀌어요(주문은 남고 상품만 빠진 줄도 그 줄만 출고완). <b>하타 주문 · 본사출고(샘플·협찬·시딩) · 맞춤 제작만 남은 주문은 자동으로 숨겨요</b>(예약상품 일정에 등록한 하타 상품의 주문은 보여요).{' '}
             <TemplateButton name="예약주문_오클릭미출고" headers={['주문번호', '판매처', '판매처주문번호', '입력일', '주문자', '바코드', '품명', '사이즈', '수량', '재고', '가용재고', '미출고']} /></li>
           <li><b>예약상품리스트</b>: {PREORDER_FORMATS[1].headers.join(' · ')} … 칸. 이미 있는 상품(구·신코드 포함)은 <b>파일에 적힌 칸만</b> 바꾸고 빈칸은 그대로 둬요. 새 단품코드는 새 상품으로 추가(예판 상태 = 진행). 여러 상품 일정을 한 번에 넣을 때 편해요.{' '}
             <TemplateButton name="예약상품리스트" headers={['단품코드', '상품명', '옵션', '최초 입고예정', '최초 출고일 공지', '1차 일정 변경 공지일', '1차 변경 입고일', '1차 변경 출고안내일', '2차 일정 변경 공지일', '2차 변경 입고일', '2차 변경 출고안내일', '실제입고일', '비고', '예판 상태']} /> <span className="muted">(날짜는 2026-11-09 형식 · 예판 상태는 진행/종료)</span></li>
