@@ -76,39 +76,66 @@ export function ownerLine(c: any, owners: any, live: boolean) {
   if (!owners) return '';
   if (isMismatch(c)) {
     if (live) return owners.sales ? `<!subteam^${owners.sales}>` : `<@${owners.me}>`;
-    return `<@${owners.me}> (테스트: 원래는 ${owners.sales ? '세일즈팀' : '담당 팀 없음'} 태그)`;
+    return `<@${owners.me}> (테스트 · 원래 ${owners.sales ? '세일즈팀' : '담당 팀 없음'})`;
   }
   const raw = c.products?.category || c.category || '';
   const category = raw === 'CO' ? collabCategory(productName(c)) : raw;
   const md: string[] | undefined = owners.md[`${c.brand} ${category}`] || owners.md[`${c.brand} *`];
   if (live) return `${(md || [owners.me]).map(id => `<@${id}>`).join(' ')} <!subteam^${owners.prod}>`;
   const who = md ? md.map(id => owners.names?.[id] || '이름 없음').join('·') : '담당 MD 없음';
-  return `<@${owners.me}> (테스트: 원래는 ${esc(who)} + 생산팀 태그)`;
+  return `<@${owners.me}> (테스트 · 원래 ${esc(who)} + 생산팀)`;
 }
 
-// 글 모양 (2026-12-22 사용자 '눈에 안 읽힌다'): 상품·사유 → 고객 말(인용) → 담당자 → 작은 회색 글씨(접수·링크·안내)
+// 상품명 앞 행사·배송 꼬리표 빼기: '[일부 12/11 예약배송] [똑딱이패드]매트리스…' → '[똑딱이패드]매트리스…'
+export function shortName(raw: any) {
+  const s = String(raw || '');
+  return s.replace(/\[[^\]]*(예약배송|단독|블랙위크|결산|한파용|NEW|신규|출시|리뉴얼|무상보증|증정|전용코드)[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim() || s;
+}
+// 쇼핑몰 옵션에서 값만: '[(사이즈)매트리스 커버+패드]01_SS [(선택1)매트리스 커버]06_(커버)블랙체인' → 'SS / 커버 블랙체인'
+//   '상의 사이즈: L|상의 컬러: 블루' → '상의 L 블루'. 모르는 모양이면 있는 그대로 둠
+export function shortOption(raw: any) {
+  const s = String(raw || '').replace(/\s+/g, ' ').trim();
+  const pairs: [string, string][] = s.startsWith('[')
+    ? [...s.matchAll(/\[([^\]]*)\]([^\[]*)/g)].map(m => [m[1], m[2]])
+    : s.split(/\s*\|\s*|\s+\/\s+(?=[^/|:]+:)/).map(x => { const i = x.indexOf(':'); return i < 0 ? ['', x] : [x.slice(0, i), x.slice(i + 1)]; });
+  const out: { label: string, value: string }[] = [];
+  for (const [l, v] of pairs) {
+    const value = v.trim().replace(/\s*\(\+[\d,]+원\)/g, '').replace(/^\d{2}_/, '').replace(/^\(([^)]+)\)\s*/, '$1 ').replace(/\s*\/\s*\.$/, '').replace(/,$/, '').trim();
+    if (!value || value === '.' || /^(선택|추가)\s*안\s*함$/.test(value)) continue;
+    let label = l.trim();
+    if (/^\(|:/.test(label) || label === value) label = '';   // '(사이즈)…'·'사이즈:디자인'은 값만으로 충분
+    label = label.replace(/\([^)]*\)$/, '').replace(/(^|\s)(사이즈|컬러|색상|디자인|추가구성|구성|수량|선택)\s*\d*$/, '').trim();
+    const last = out[out.length - 1];
+    if (label && last?.label === label) last.value += ' ' + value;
+    else out.push({ label, value });
+  }
+  return out.map(x => [x.label, x.value].filter(Boolean).join(' ')).join(' / ') || s;
+}
+// 글 모양 (2026-12-22 사용자 '눈에 안 읽힌다', 두 번째): 큰 제목 = 무슨 문제 → 상품·옵션(군더더기 뺌) → 고객 말(인용) → 담당자 → 작은 회색 글씨
 export function buildParts(c: any, owners: any = null, live = false) {
   const people = [c.orderer, c.receiver];
   const detail = shortDetail(maskPersonal(c.reason_detail, people));   // 가린 다음에 자름
-  const why = [c.voc_type, c.reason_category].filter(Boolean).join(' · ');
-  const option = maskPersonal(c.option_text, people).replace(/\s+/g, ' ').trim();
+  const option = shortOption(maskPersonal(c.option_text, people));
   const owner = ownerLine(c, owners, live);
+  const [, m, d] = String(c.received_date || '').split('-');
   return {
-    head: `🚨 *[${esc(c.brand)}] ${esc(productName(c))}*\n${[why && `*${esc(why)}*`, option && `옵션: ${esc(option)}`].filter(Boolean).join('\n')}`.trim(),
+    title: `🚨 ${c.reason_category || c.voc_type || '사유 미입력'} · ${c.brand}`.slice(0, 150),
+    item: `*${esc(shortName(productName(c)))}*${option ? '\n' + esc(option) : ''}`,
     quote: detail ? `> ${esc(detail)}` : '',
-    owner: owner ? `담당: ${owner}` : '',
-    foot: [`${esc(c.received_date)} 접수`, c.platform ? esc(c.platform) : '', `<${SITE}/#/voc-list?id=${c.id}|대시보드에서 보기 (VOC #${c.id})>`, '확인한 내용은 댓글로 남겨 주세요'].filter(Boolean).join(' · '),
+    owner: owner ? `담당 ${owner}` : '',
+    foot: [m && d ? `${Number(m)}/${Number(d)} 접수` : '', c.platform ? esc(c.platform) : '', `<${SITE}/#/voc-list?id=${c.id}|대시보드 #${c.id}>`, '답은 댓글로'].filter(Boolean).join(' · '),
   };
 }
 // 알림·대시보드 미리보기용 글 (채널에는 buildBlocks 모양으로 보임)
 export function buildText(c: any, owners: any = null, live = false) {
   const p = buildParts(c, owners, live);
-  return [p.head, p.quote, p.owner, p.foot].filter(Boolean).join('\n');
+  return [`*${esc(p.title)}*`, p.item, p.quote, p.owner, p.foot].filter(Boolean).join('\n');
 }
 export function buildBlocks(c: any, owners: any = null, live = false) {
   const p = buildParts(c, owners, live);
   const md = (text: string) => ({ type: 'mrkdwn', text });
-  return [...[p.head, p.quote, p.owner].filter(Boolean).map(t => ({ type: 'section', text: md(t) })), { type: 'context', elements: [md(p.foot)] }];
+  return [{ type: 'header', text: { type: 'plain_text', text: p.title, emoji: true } },
+    ...[p.item, p.quote, p.owner].filter(Boolean).map(t => ({ type: 'section', text: md(t) })), { type: 'context', elements: [md(p.foot)] }];
 }
 
 // ---------- 슬랙 댓글 → VOC 처리 기록 ----------

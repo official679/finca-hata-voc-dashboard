@@ -1,7 +1,7 @@
 // 가짜 DB·가짜 슬랙으로 시험: node --test supabase/functions/voc-slack/test.mjs  (진짜 슬랙·DB에 안 감)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { run, parseRequest, buildText, buildBlocks, maskPersonal, shortDetail, ownerLine, parseOwners } from './index.ts';
+import { run, parseRequest, buildText, buildBlocks, shortName, shortOption, maskPersonal, shortDetail, ownerLine, parseOwners } from './index.ts';
 
 const env = { SUPABASE_URL: 'https://db.test', SUPABASE_ANON_KEY: 'pub', SLACK_BOT_TOKEN: 'fake', SLACK_CHANNEL_ID: 'CTEST' };
 const voc = (id, o = {}) => ({ id, received_date: '2026-12-21', brand: '핀카', platform: '29CM', orderer: '홍길동', receiver: null, product_name: '테스트 이불', option_text: '네이비 / Q',
@@ -76,12 +76,26 @@ test('사진 여러 장은 댓글 하나에, 마지막에 실패하면 모두 �
 });
 test('글 모양: 상품·사유 → 고객 말 → 담당 → 작은 글씨, 빈 칸은 빠짐', async () => {
   const b = buildBlocks(voc(1, { category: 'HM' }), owners, true);
-  assert.deepEqual(b.map(x => x.type), ['section', 'section', 'section', 'context']);
-  assert.ok(b[0].text.text.includes('테스트 이불') && b[0].text.text.includes('박음질불량') && b[1].text.text.startsWith('> ') && b[2].text.text.includes('<@UA>'));
+  assert.deepEqual(b.map(x => x.type), ['header', 'section', 'section', 'section', 'context']);
+  assert.equal(b[0].text.text, '🚨 박음질불량 · 핀카'); assert.equal(b[1].text.text, '*테스트 이불*\n네이비 / Q');
+  assert.ok(b[2].text.text.startsWith('> ') && b[3].text.text.includes('<@UA>') && b[4].elements[0].text.startsWith('12/21 접수'));
   assert.ok(!/홍길동|5678/.test(JSON.stringify(b)));
-  assert.deepEqual(buildBlocks(voc(1, { reason_detail: null, option_text: null })).map(x => x.type), ['section', 'context']);
+  assert.deepEqual(buildBlocks(voc(1, { reason_detail: null, option_text: null })).map(x => x.type), ['header', 'section', 'context']);
   const w = fake([voc(1)]); await go(w, { items: [{ id: 1 }], send: true });
-  assert.equal(JSON.parse(w.slackCalls()[0].init.body).blocks.length, 3);
+  assert.equal(JSON.parse(w.slackCalls()[0].init.body).blocks.length, 4);
+});
+test('상품명·옵션 군더더기 빼기 (실제 쇼핑몰 모양)', () => {
+  assert.equal(shortName('[일부 12/11 예약배송] [똑딱이패드]매트리스 커버+패드 세트 SS/Q'), '[똑딱이패드]매트리스 커버+패드 세트 SS/Q');
+  assert.equal(shortName('[29CM 단독]'), '[29CM 단독]');
+  for (const [a, b] of [
+    ['[(사이즈)매트리스 커버+패드]01_SS [(선택1)매트리스 커버]06_(커버)블랙체인 스트라이프 [(선택2)패드]01_(패드)네이비 어글리도트', 'SS / 커버 블랙체인 스트라이프 / 패드 네이비 어글리도트'],
+    ['상의 사이즈: L|상의 컬러: 블루 브라운 스트라이프|하의 사이즈: M|하의 컬러: 레드', '상의 L 블루 브라운 스트라이프 / 하의 M 레드'],
+    ['[컬러]Vintage Yellow', 'Vintage Yellow'], ['73x100', '73x100'], ['PI / 00F', 'PI / 00F'], ['그레이 / .', '그레이'],
+    ['[사이즈:디자인]Q:오리엔탈 오키드 (+13,000원)', 'Q:오리엔탈 오키드'], ['사이즈 : SS / 구성 : 차렵이불 ONLY', 'SS / 차렵이불 ONLY'],
+    ['[디자인]밀키웨이 [구성]선택안함', '밀키웨이'], ['수량 : 5P /  패키지 :  선택안함', '5P'], ['선택1(사이즈): 02_Q|선택2(컬러): 01_어글리도트', 'Q / 어글리도트'],
+    ['[상의] 핑크소르베 M, [하의] 와인 M', '상의 핑크소르베 M / 하의 와인 M'], ['[탑:브리프]탑1size : 브리프2size', '탑1size : 브리프2size'],
+    ['[구성]선택안함', '[구성]선택안함'], ['', ''],
+  ]) assert.equal(shortOption(a), b);
 });
 test('사진 하나 실패해도 글·나머지 사진은 감', async () => {
   const w = fake([voc(1)], { photoFail: true }); const r = await go(w, { items: [{ id: 1, photos: [1, 2] }], send: true });
@@ -119,7 +133,7 @@ test('담당자: 진짜로 켜면 MD + 생산팀, 상품 마스터 분류 먼저
   assert.equal(ownerLine(voc(1, { category: 'CO', product_name: '키링' }), owners, true), '<@UME> <!subteam^SPROD>');
 });
 test('담당표가 없으면 태그 없이, 잘못되면 보내기 전에 멈춤', async () => {
-  assert.ok(buildText(voc(1)).startsWith('🚨')); assert.equal(parseOwners(''), null);
+  assert.ok(buildText(voc(1)).startsWith('*🚨')); assert.equal(parseOwners(''), null);
   for (const bad of ['{', '{}', JSON.stringify({ ...owners, md: { '핀카 HM': ['조민정'] } })]) assert.throws(() => parseOwners(bad));
   const w = fake([voc(1)]); await assert.rejects(run(parseRequest({ items: [{ id: 1 }], send: true }), { ...env, SLACK_OWNERS: '{' }, 'user', w.f)); assert.equal(w.slackCalls().length, 0);
   const w2 = fake([voc(1, { category: 'HM' })]); await run(parseRequest({ items: [{ id: 1 }], send: true }), { ...env, SLACK_OWNERS: JSON.stringify(owners) }, 'user', w2.f);
