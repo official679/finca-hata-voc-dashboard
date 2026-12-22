@@ -197,6 +197,29 @@ function useAppData(session) {
     })();
   }, [userId, loadCodes, loadCases]);
 
+  // 슬랙 댓글 → VOC 처리 기록 (2026-12-22, 서버 함수 voc-slack): 대시보드를 열 때 + 10분마다(보고 있을 때만), 바뀐 VOC만 다시 읽음
+  //   안 돼도 화면은 그대로 (콘솔에만 남김)
+  useEffect(() => {
+    if (!userId || !ready) return;
+    let alive = true;
+    const sync = async () => {
+      if (document.hidden) return;
+      try {
+        const { data, error } = await db.functions.invoke('voc-slack', { body: { sync: true } });
+        if (error) throw error;
+        if (data.problems) console.warn('슬랙 댓글 가져오기 일부 실패', data.problems);
+        if (!data.voc_ids?.length) return;
+        const { data: rows, error: e2 } = await db.from('voc_cases').select('*').in('id', data.voc_ids);
+        if (e2) throw e2;
+        const fresh = new Map(rows.map(r => [r.id, r]));
+        if (alive) setCases(prev => prev.map(c => fresh.get(c.id) || c));
+      } catch (e) { console.warn('슬랙 댓글 가져오기 실패', e.message || e); }
+    };
+    sync();
+    const timer = setInterval(sync, 10 * 60 * 1000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [userId, ready]);
+
   const productById = useMemo(() => new Map(products.map(p => [p.id, p])), [products]);
   const codeOptions = useCallback((group, includeInactive = false) =>
     codes.filter(c => c.group_key === group && (includeInactive || c.active)).map(c => c.label), [codes]);
