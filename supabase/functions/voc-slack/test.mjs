@@ -1,7 +1,7 @@
 // 가짜 DB·가짜 슬랙으로 시험: node --test supabase/functions/voc-slack/test.mjs  (진짜 슬랙·DB에 안 감)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { run, parseRequest, buildText, maskPersonal, shortDetail } from './index.ts';
+import { run, parseRequest, buildText, maskPersonal, shortDetail, ownerLine, parseOwners } from './index.ts';
 
 const env = { SUPABASE_URL: 'https://db.test', SUPABASE_ANON_KEY: 'pub', SLACK_BOT_TOKEN: 'fake', SLACK_CHANNEL_ID: 'CTEST' };
 const voc = (id, o = {}) => ({ id, received_date: '2026-12-21', brand: '핀카', platform: '29CM', orderer: '홍길동', receiver: null, product_name: '테스트 이불', option_text: '네이비 / Q',
@@ -87,4 +87,21 @@ test('내용은 고객 말만 짧게', () => {
   assert.equal(shortDetail('직접 쓴 내용'), '직접 쓴 내용');
   const long = shortDetail('하얀 반점이 있어요 '.repeat(20)); assert.ok(long.length <= 81 && long.endsWith('…'));
   assert.ok(!buildText(voc(1, { reason_detail: '[교환 불량·파손] 파트너부담 > 상품파손/상품불량' })).includes('내용:'));
+});
+const owners = { prod: 'SPROD', me: 'UME', md: { '핀카 HM': ['UA', 'UB'], '하타 *': ['UC'] }, names: { UA: '가', UB: '나', UC: '다' } };
+test('담당자: 테스트는 나만 태그, 이름은 글자로', () => {
+  const t = ownerLine(voc(1, { category: 'HM' }), owners, false);
+  assert.ok(t.includes('<@UME>') && t.includes('가·나') && !/UA|UB|SPROD/.test(t));
+});
+test('담당자: 진짜로 켜면 MD + 생산팀, 상품 마스터 분류 먼저', () => {
+  assert.equal(ownerLine(voc(1, { category: 'KC', products: { category: 'HM' } }), owners, true), '<@UA> <@UB> <!subteam^SPROD>');
+  assert.equal(ownerLine(voc(1, { brand: '하타', category: 'SW' }), owners, true), '<@UC> <!subteam^SPROD>');
+  assert.equal(ownerLine(voc(1, { category: 'CO' }), owners, true), '<@UME> <!subteam^SPROD>');
+});
+test('담당표가 없으면 태그 없이, 잘못되면 보내기 전에 멈춤', async () => {
+  assert.ok(buildText(voc(1)).startsWith('🚨')); assert.equal(parseOwners(''), null);
+  for (const bad of ['{', '{}', JSON.stringify({ ...owners, md: { '핀카 HM': ['조민정'] } })]) assert.throws(() => parseOwners(bad));
+  const w = fake([voc(1)]); await assert.rejects(run(parseRequest({ items: [{ id: 1 }], send: true }), { ...env, SLACK_OWNERS: '{' }, 'user', w.f)); assert.equal(w.slackCalls().length, 0);
+  const w2 = fake([voc(1, { category: 'HM' })]); await run(parseRequest({ items: [{ id: 1 }], send: true }), { ...env, SLACK_OWNERS: JSON.stringify(owners) }, 'user', w2.f);
+  const sent = JSON.parse(w2.slackCalls()[0].init.body).text; assert.ok(sent.includes('<@UME>') && !sent.includes('SPROD'));
 });

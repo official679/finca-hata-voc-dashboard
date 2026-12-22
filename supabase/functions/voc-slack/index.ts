@@ -3,7 +3,8 @@
 //   부르는 법(로그인한 직원만): POST { date: '2026-12-21' }              그날 접수된 과실 VOC, 글만
 //                              POST { items: [{ id: 901, photos: [1] }] } 고른 VOC, 사진은 고른 번호만(1부터)
 //     둘 다 기본 = 미리보기(안 보냄). 실제로 보낼 때만 send: true
-//   비밀값(Supabase > Edge Functions > Secrets, 코드·채팅에 적지 않기): SLACK_BOT_TOKEN, SLACK_CHANNEL_ID
+//   비밀값(Supabase > Edge Functions > Secrets, 코드·채팅에 적지 않기): SLACK_BOT_TOKEN, SLACK_CHANNEL_ID,
+//     SLACK_OWNERS(담당표 JSON, 저장소가 공개라 이름은 여기에 안 적음), SLACK_TAG_LIVE('on'일 때만 담당자·생산팀에 진짜 알림)
 //   개인정보: 주문자·수령자·주문번호·처리 기록은 안 보냄. 사유 글은 이름·전화·이메일·동호수를 가림.
 //     사진은 송장이 찍혔는지 자동으로 모름 → 사람이 보고 고른 번호만 보냄
 
@@ -47,10 +48,31 @@ export function shortDetail(raw: any) {
 
 export const productName = (c: any) => c.products?.product_name || c.product_name || '(상품 미입력)';
 
-export function buildText(c: any) {
+// 담당표 모양: { prod: '슬랙 팀 ID', me: '확인용 사람 ID', md: { '핀카 HM': ['사람 ID'], '하타 *': [...] }, names: { '사람 ID': '이름' } }
+//   찾는 순서 = '브랜드 대분류' → '브랜드 *' → 없으면 me. 생산팀은 과실이라 늘 태그
+//   live가 아니면 담당자는 이름 글자로만, 진짜 태그는 me 한 명만 (테스트 채널)
+export function parseOwners(raw: any) {
+  if (!raw) return null;
+  let o: any;
+  try { o = JSON.parse(raw); } catch { throw new Error('SLACK_OWNERS 모양이 잘못됐어요 (JSON 확인)'); }
+  const user = (x: any) => typeof x === 'string' && /^[UW][A-Z0-9]+$/.test(x);
+  if (!user(o?.me) || !/^S[A-Z0-9]+$/.test(o?.prod || '') || !o.md || !Object.values(o.md).every((a: any) => Array.isArray(a) && a.length && a.every(user))) throw new Error('SLACK_OWNERS 모양이 잘못됐어요 (ID 확인)');
+  return o;
+}
+export function ownerLine(c: any, owners: any, live: boolean) {
+  if (!owners) return '';
+  const category = c.products?.category || c.category || '';
+  const md: string[] | undefined = owners.md[`${c.brand} ${category}`] || owners.md[`${c.brand} *`];
+  if (live) return `${(md || [owners.me]).map(id => `<@${id}>`).join(' ')} <!subteam^${owners.prod}>`;
+  const who = md ? md.map(id => owners.names?.[id] || '이름 없음').join('·') : '담당 MD 없음';
+  return `<@${owners.me}> (테스트: 원래는 ${esc(who)} + 생산팀 태그)`;
+}
+
+export function buildText(c: any, owners: any = null, live = false) {
   const detail = shortDetail(maskPersonal(c.reason_detail, [c.orderer, c.receiver]));   // 가린 다음에 자름
   const why = [c.voc_type, c.reason_category].filter(Boolean).join(' · ');
   return [
+    ownerLine(c, owners, live),
     `🚨 *[${esc(c.brand)}] ${esc(productName(c))}*`,
     c.option_text ? `• 옵션: ${esc(maskPersonal(c.option_text, [c.orderer, c.receiver]))}` : '',
     `• 사유: ${esc(why)}`,
@@ -93,9 +115,10 @@ export async function run(req: any, env: any, userToken: string, f: typeof fetch
   };
 
   const channel = env.SLACK_CHANNEL_ID || '';
+  const owners = parseOwners(env.SLACK_OWNERS), live = env.SLACK_TAG_LIVE === 'on';
   if (req.send && (!channel || !env.SLACK_BOT_TOKEN)) throw new Error('SLACK_BOT_TOKEN·SLACK_CHANNEL_ID가 아직 없어요 (Secrets 확인)');
 
-  const cols = 'id,received_date,brand,platform,orderer,receiver,product_name,option_text,voc_type,reason_category,reason_detail,photos,products(product_name)';
+  const cols = 'id,received_date,brand,platform,orderer,receiver,product_name,option_text,voc_type,reason_category,reason_detail,photos,category,products(product_name,category)';
   const where = req.date ? `received_date=eq.${req.date}` : `id=in.(${req.items.map((x: any) => x.id).join(',')})`;
   const rows: any[] = must(await rest(`voc_cases?select=${cols}&${where}&order=id`), 'VOC 읽기');
 
@@ -109,7 +132,7 @@ export async function run(req: any, env: any, userToken: string, f: typeof fetch
   if (targets.length > MAX_POSTS) throw new Error(`한 번에 ${MAX_POSTS}건까지만 보내요 (지금 ${targets.length}건)`);
 
   for (const c of targets) {
-    const text = buildText(c);
+    const text = buildText(c, owners, live);
     const pick: number[] = req.items?.find((x: any) => x.id === c.id)?.photos || [];
     const all: string[] = c.photos || [];
     if (pick.some(n => n > all.length)) { results.push({ id: c.id, result: '없는 사진 번호', photo_count: all.length }); continue; }
@@ -163,7 +186,7 @@ if (D) {
   D.serve(async (r: Request) => {
     if (r.method === 'OPTIONS') return new Response('ok', { headers: cors });
     if (r.method !== 'POST') return reply(405, { error: 'POST만 돼요' });
-    const env = Object.fromEntries(['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SLACK_BOT_TOKEN', 'SLACK_CHANNEL_ID'].map(k => [k, D.env.get(k)]));
+    const env = Object.fromEntries(['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SLACK_BOT_TOKEN', 'SLACK_CHANNEL_ID', 'SLACK_OWNERS', 'SLACK_TAG_LIVE'].map(k => [k, D.env.get(k)]));
     const token = (r.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
     const me = token && await fetch(`${env.SUPABASE_URL}/auth/v1/user`, { headers: { apikey: env.SUPABASE_ANON_KEY!, Authorization: `Bearer ${token}` } });
     if (!me || !me.ok) return reply(401, { error: '로그인이 필요해요' });
