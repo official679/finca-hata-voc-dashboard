@@ -180,7 +180,8 @@ function enrichPreorder(lines, productByCode, giftCodes = PREORDER_GIFT_CODES) {
     const discontinued = soldout && /종료|취소/.test(l.item_state || '');
     // 저재고 = 아직 출고대기인 상품만 (분리배송으로 먼저 나간 상품·취소한 상품은 빼고 판단, 품절은 따로)
     const low = !soldout && l.status === '출고대기' && l.avail !== null && l.avail >= PREORDER_LOW_STOCK[0] && l.avail <= PREORDER_LOW_STOCK[1] && !isGift;
-    return { ...l, prod, ...s, done, low, soldout, short: soldout && short, discontinued, isGift, pending: l.status === '출고대기' && s.need > done };
+    // 안내 필요 = 지연 횟수보다 안내가 적음, 또는 품절·단종인데 안내 기록이 한 번도 없음 (2026-12-22 사용자 요청)
+    return { ...l, prod, ...s, done, low, soldout, short: soldout && short, discontinued, isGift, pending: l.status === '출고대기' && (s.need > done || (soldout && !done)) };
   });
   const orders = new Map();
   rows.forEach(r => {
@@ -399,7 +400,7 @@ function PreorderPage() {
       <div className="grid grid-kpi">
         {/* 카드를 누르면 그 주문들만 보이는 목록으로 */}
         <Kpi label="출고 대기 주문" value={open.length.toLocaleString()} sub={`예약상품 ${products.filter(p => p.status !== '종료').length}개 진행 중 · 눌러서 보기`} onClick={() => goList('orders', '')} />
-        <Kpi label="안내 필요 주문" value={pending.length.toLocaleString()} alert={pending.length > 0} sub="지연됐는데 아직 안내 안 한 주문 · 눌러서 보기" onClick={() => goList('todo', '')} />
+        <Kpi label="안내 필요 주문" value={pending.length.toLocaleString()} alert={pending.length > 0} sub="지연·품절인데 아직 안내 안 한 주문 · 눌러서 보기" onClick={() => goList('todo', '')} />
         <Kpi label="저재고 포함 주문" value={open.filter(o => o.low).length.toLocaleString()} sub={`가용재고 ${PREORDER_LOW_STOCK[0]}~${PREORDER_LOW_STOCK[1]} · 분리배송 검토 · 눌러서 보기`} onClick={() => goList('orders', 'low')} />
         <Kpi label="마지막 파일 반영" value={last ? fmtDate(last.snapshot_date) : '-'} sub={last ? `${last.line_count}줄 · 출고완 ${(last.shipped_orders || []).length}건` : '아직 올린 파일이 없어요'} alert={!last || last.snapshot_date < today()} onClick={() => goList('upload', '')} />
       </div>
@@ -566,6 +567,8 @@ function PreorderAllOrders({ orders, onOpen, reload, todo, initLow }) {
         if (!l.notice1_date) n1.push(l.id); else if (!l.notice2_date) n2.push(l.id);
         return;
       }
+      // 지연 상품과 품절 상품이 같이 있는 주문 = 품절 줄에도 같이 기록 (안 하면 안내 대상에서 안 빠짐)
+      if (l.soldout && !l.done) { n1.push(l.id); return; }
       if (!l.prod || !(l.need > 0) || l.status !== '출고대기') return;
       if (!l.notice1_date) { n1.push(l.id); if (l.need > 1 && !l.notice2_date) n2.push(l.id); }
       else if (!l.notice2_date && l.need > 1) n2.push(l.id);
@@ -1296,7 +1299,7 @@ function PreorderGuide() {
           <li>구매일이 <b>n차 변경 공지일보다 뒤</b>면 그 고객은 바뀐 일정을 보고 산 것 → 그 뒤에 또 바뀐 횟수만큼만 지연이에요.</li>
           <li>예) 1차 공지 전에 산 고객: 1차 변경 → <b>1차 지연</b>, 2차 변경까지 → <b>2차 지연</b> · 1차 공지 후에 산 고객: 2차 변경 → <b>1차 지연</b></li>
           <li>구매일이 공지일과 같은 날이면 단계 옆에 <b>*</b> 표시 (공지 전·후 주문인지 시각 확인 필요)</li>
-          <li><b>안내 필요</b> = 지연 횟수보다 안내 기록(1차·2차 안내일)이 적은 주문. 주문을 눌러 📞/💬 안내 완료를 누르면 목록에서 빠져요.</li>
+          <li><b>안내 필요</b> = 지연 횟수보다 안내 기록(1차·2차 안내일)이 적은 주문 + <b>품절·단종 상품이 있는데 아직 안내 안 한 주문</b>(재고가 다시 생기면 저절로 빠져요). 주문을 눌러 📞/💬 안내 완료를 누르면 목록에서 빠져요.</li>
           <li><b>주문 최종 출고예정일</b> = 같은 주문 안 예약상품 중 가장 늦은 출고일 · 가용재고 {PREORDER_LOW_STOCK[0]}~{PREORDER_LOW_STOCK[1]}이면 <b>저재고</b> (기준 관리 &gt; 예약배송 사은품 목록의 상품은 제외 · 주문 상품 목록에 🎁 사은품으로 표시)</li>
           <li>예판 상태가 <b>종료</b>인 상품은 일정 계산에서 빠져요 (입고 완료).</li>
         </ul>
