@@ -1,7 +1,7 @@
 // 가짜 DB·가짜 슬랙으로 시험: node --test supabase/functions/voc-slack/test.mjs  (진짜 슬랙·DB에 안 감)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { run, parseRequest, buildText, maskPersonal } from './index.ts';
+import { run, parseRequest, buildText, maskPersonal, shortDetail } from './index.ts';
 
 const env = { SUPABASE_URL: 'https://db.test', SUPABASE_ANON_KEY: 'pub', SLACK_BOT_TOKEN: 'fake', SLACK_CHANNEL_ID: 'CTEST' };
 const voc = (id, o = {}) => ({ id, received_date: '2026-12-21', brand: '핀카', platform: '29CM', orderer: '홍길동', receiver: null, product_name: '테스트 이불', option_text: '네이비 / Q',
@@ -76,4 +76,15 @@ test('잘못된 요청·과실 아님·없는 VOC·21건', async () => {
   const w = fake([voc(1, { voc_type: '배송' })]); const r = await go(w, { items: [{ id: 1 }, { id: 7 }], send: true });
   assert.deepEqual(r.results.map(x => x.result), ['없는 VOC', '과실 아님']);
   const many = fake(Array.from({ length: 21 }, (_, i) => voc(i + 1))); await assert.rejects(go(many, { date: '2026-12-21', send: true })); assert.equal(many.slackCalls().length, 0);
+});
+test('내용은 고객 말만 짧게', () => {
+  assert.equal(shortDetail('[교환 불량·파손] 파트너부담 > 상품파손/상품불량 / 바느질 불량 마감불량 맞교환 원합니다'), '바느질 불량 마감불량 맞교환 원합니다');
+  assert.equal(shortDetail('[반품 불량·파손] 상품 파손 / 단추가 안들어가요'), '단추가 안들어가요');
+  assert.equal(shortDetail('[교환 불량·파손] 파트너부담 > 상품파손/상품불량'), '');
+  assert.equal(shortDetail('[교환 불량·파손] 컵이 깨져서 왔어요 / 교환 부탁'), '컵이 깨져서 왔어요 / 교환 부탁');
+  assert.equal(shortDetail('[반품 불량·파손] 서비스 및 상품 불만족 / 깊은 흠이 있습니다'), '깊은 흠이 있습니다');
+  assert.equal(shortDetail('[리뷰 ★3] 보푸라기 올라와요'), '보푸라기 올라와요');
+  assert.equal(shortDetail('직접 쓴 내용'), '직접 쓴 내용');
+  const long = shortDetail('하얀 반점이 있어요 '.repeat(20)); assert.ok(long.length <= 81 && long.endsWith('…'));
+  assert.ok(!buildText(voc(1, { reason_detail: '[교환 불량·파손] 파트너부담 > 상품파손/상품불량' })).includes('내용:'));
 });

@@ -27,16 +27,34 @@ export function maskPersonal(text: any, names: any[] = []) {
     .replace(/\d+\s*동\s*\d+\s*호/g, '(주소)');
 }
 
+// 고객이 쓴 말만 짧게 (2026-12-22 사용자): '[교환 불량·파손] 파트너부담 > 상품파손/상품불량 / ' 같은 앞부분은 빼고 80자 안쪽으로
+//   전체 내용은 대시보드 링크에서. 접수 사유만 있고 고객 말이 없으면 빈 값(내용 줄이 안 나옴)
+const MAX_DETAIL = 80;
+export function shortDetail(raw: any) {
+  let s = String(raw || '').replace(/\s+/g, ' ').trim();
+  const head = s.match(/^\[(반품|교환|리뷰)[^\]]*\]\s*/);
+  if (head) {
+    s = s.slice(head[0].length);
+    const cut = s.indexOf(' / ');
+    const first = cut < 0 ? s : s.slice(0, cut);
+    const isCode = first.includes(' > ') || /^(서비스 및 상품 불만족|상품 정보 상이|구매 의사 취소)$/.test(first) || /^(상품|제품)?\s*(파손|불량|하자)([\s/·]*(상품|제품)?\s*(파손|불량|하자))*$/.test(first);
+    if (head[1] !== '리뷰' && isCode) s = cut < 0 ? '' : s.slice(cut + 3).trim();
+  }
+  if (s.length <= MAX_DETAIL) return s;
+  const part = s.slice(0, MAX_DETAIL), sp = part.lastIndexOf(' ');
+  return (sp > MAX_DETAIL / 2 ? part.slice(0, sp) : part).trim() + '…';
+}
+
 export const productName = (c: any) => c.products?.product_name || c.product_name || '(상품 미입력)';
 
 export function buildText(c: any) {
-  const detail = maskPersonal(c.reason_detail, [c.orderer, c.receiver]).replace(/\s+/g, ' ').trim();
+  const detail = shortDetail(maskPersonal(c.reason_detail, [c.orderer, c.receiver]));   // 가린 다음에 자름
   const why = [c.voc_type, c.reason_category].filter(Boolean).join(' · ');
   return [
     `🚨 *[${esc(c.brand)}] ${esc(productName(c))}*`,
     c.option_text ? `• 옵션: ${esc(maskPersonal(c.option_text, [c.orderer, c.receiver]))}` : '',
     `• 사유: ${esc(why)}`,
-    detail ? `• 내용: ${esc(detail.length > 300 ? detail.slice(0, 300) + '…' : detail)}` : '',
+    detail ? `• 내용: ${esc(detail)}` : '',
     `• 접수: ${esc(c.received_date)}${c.platform ? ' · ' + esc(c.platform) : ''}`,
     `<${SITE}/#/voc-list?id=${c.id}|대시보드에서 보기 (VOC #${c.id})>`,
     '_확인한 내용은 이 글에 댓글로 남겨 주세요._',
