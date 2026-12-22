@@ -627,4 +627,12 @@ a.todo-kpi .kpi-sub { color: var(--primary); }
 .voc-table .cnt { width: 44px; text-align: center; padding-left: 6px; padding-right: 6px; font-variant-numeric: tabular-nums; }
 .voc-table .fill { width: 100%; padding: 0; }
 .voc-table .prod .ellipsis { max-width: 100%; }
+.voc-table .prog { white-space: nowrap; max-width: 220px; }
 @media (max-width: 1450px) { .voc-table .prod { width: 260px; max-width: 260px; } }
+@media (min-width: 1780px) {
+  .voc-table th, .voc-table td { padding-left: 18px; padding-right: 18px; }
+  .voc-table .prod { min-width: 520px; max-width: 520px; }
+  .voc-table .prog { min-width: 320px; max-width: 320px; }
+  .voc-table .cnt { min-width: 56px; padding-left: 6px; padding-right: 6px; }
+  .voc-table .fill { padding: 0; }
+}

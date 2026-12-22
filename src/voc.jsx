@@ -777,7 +777,7 @@ function VocListPage({ initialFilter }) {
                       </div>
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>{c.reason_category || '-'}{c.voc_type && <div className="muted" style={{ fontSize: 12 }}>{c.voc_type}</div>}</td>
-                    <td style={{ whiteSpace: 'nowrap', maxWidth: 220 }}><StatusChip status={c.status} />{follow.length > 0 && <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>{follow.join(' · ')}</div>}
+                    <td className="prog"><StatusChip status={c.status} />{follow.length > 0 && <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>{follow.join(' · ')}</div>}
                       {lastLog && <div className="muted ellipsis" style={{ fontSize: 12 }} title={logNote(c.process_log)}>최근: {lastLog.dept ? lastLog.dept + ' ' : ''}{lastLog.text}</div>}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>{c.handler || '-'}</td>
                     <td className="cnt">{(c.photos || []).length || ''}</td>
