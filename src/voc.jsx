@@ -543,6 +543,8 @@ async function callVocSlack(body) {
   try { why = (await error.context.json()).error || why; } catch { /* 응답 글이 없으면 기본 문구 */ }
   throw new Error(why);
 }
+// 처리 기록 중 슬랙 댓글로 들어온 것의 수 (voc-slack이 글 끝에 ' (슬랙)'을 붙임)
+const slackReplies = (c) => (Array.isArray(c.process_log) ? c.process_log : []).filter(l => / \(슬랙\)$/.test(l.text || '')).length;
 const slackPlain = (t) => String(t || '').replace(/<@[^>]*>/g, '@담당자').replace(/<!subteam[^>]*>/g, '@팀').replace(/<[^|>]*\|([^>]*)>/g, '🔗 $1')
   .replace(/[*_]/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
@@ -753,7 +755,7 @@ function VocListPage({ initialFilter }) {
         <div className="table-wrap">
           <table className="table">
             <thead>
-              <tr><th>접수일</th><th>주문번호</th><th>고객명</th><th>상품</th><th>사유</th><th>진행</th><th>처리자</th><th>📷</th></tr>
+              <tr><th>접수일</th><th>주문번호</th><th>고객명</th><th>상품</th><th>사유</th><th>진행</th><th>처리자</th><th title="사진 수">📷</th><th title="슬랙 댓글 수">💬</th></tr>
             </thead>
             <tbody>
               {rows.slice((cur - 1) * PAGE_SIZE, cur * PAGE_SIZE).map(c => {
@@ -779,6 +781,7 @@ function VocListPage({ initialFilter }) {
                       {lastLog && <div className="muted ellipsis" style={{ fontSize: 12 }} title={logNote(c.process_log)}>최근: {lastLog.dept ? lastLog.dept + ' ' : ''}{lastLog.text}</div>}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>{c.handler || '-'}</td>
                     <td className="num">{(c.photos || []).length || ''}</td>
+                    <td className="num">{slackReplies(c) || ''}</td>
                   </tr>
                 );
               })}
