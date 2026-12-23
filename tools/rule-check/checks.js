@@ -16,7 +16,7 @@ window.runRuleChecks = async function () {
   // 업로드 화면(upload.jsx UploadPanel.upload)이 파일 한 줄을 저장할 줄로 바꾸는 것과 같은 순서
   let ID = 0;
   const store = (cfg, rows, createdAt) => rows
-    .map(r => ({ ...cfg.toRow(r), brand: r.brand, platform: r.platform, source_key: r.key ? String(r.key) : contentKey(r.when, (r.title || '') + r.content) }))
+    .map(r => ({ ...cfg.toRow(r), brand: r.brand, platform: r.platform, source_key: sourceKeyOf(r) }))
     .map(cfg.finishRow || (x => x))
     .map(r => ({ id: ++ID, created_at: createdAt, ...r }));
   const T = window.__FAKE.tables;
@@ -164,6 +164,14 @@ window.runRuleChecks = async function () {
   await check('글 없는 리뷰는 저장하지 않음', "5줄 중 내용 빈 1줄", () => rvSheet.rows.length, 4);
   T.review_items = store(REVIEW_UPLOAD, rvSheet.rows, UP);
   await check('저장 시각은 한국 시간(+09:00)으로', "2026.12.21 00:30:00", () => T.review_items[0].written_at, '2026-12-21T00:30:00+09:00');
+  // 같은 분(分)에 같은 글을 쓴 리뷰 (2026-12-23): 번호가 있는 판매처는 번호로 구분, 없는 판매처는 한 건으로 봄
+  const sameText = (no, sec) => [no, '가짜 이불', '5', '선물하려고 샀어요', `2026.12.21 15:00:${sec}`, `ORD-${no}`];
+  const dupSheet = (await readUploadFile(fakeFile('가짜_29CM_리뷰_같은글.csv', ['리뷰번호', '상품명', '별점', '리뷰 내용', '등록일시', '주문번호'],
+    [sameText('11', '10'), sameText('12', '20'), sameText('13', '30'), sameText('13', '30')]), ['review']))[0];   // 13번은 두 번 나옴 (두 파일에 겹친 것처럼)
+  await check('29CM 리뷰: 같은 분·같은 글이어도 리뷰번호가 다르면 따로 셈', "같은 글 3건(리뷰번호 11·12·13) + 13번 한 번 더", () => dropSameKey(store(REVIEW_UPLOAD, dupSheet.rows, UP)).length, 3);
+  const noNoSheet = (await readUploadFile(fakeFile('가짜_무신사_리뷰.csv', ['상품명', '후기 내용', '평점', '등록일시'],
+    [['가짜 이불', '선물하려고 샀어요', '5', '2026.12.21 15:00:10'], ['가짜 이불', '선물하려고 샀어요', '5', '2026.12.21 15:00:20'], ['가짜 이불', '선물하려고 샀어요', '5', '2026.12.21 15:01:00']]), ['review']))[0];
+  await check('리뷰번호가 없는 파일(무신사 등): 같은 분·같은 글은 1건, 분이 다르면 따로', "같은 글 3줄 (15:00에 2줄 · 15:01에 1줄)", () => dropSameKey(store(REVIEW_UPLOAD, noNoSheet.rows.map(r => ({ ...r, brand: '핀카' })), UP)).length, 2);
   const bdSheet = (await readUploadFile(fakeFile('가짜_29CM_QnA.csv', ['문의번호', '작성일', '브랜드', '상품명', '문의 내용'], [
     ['101', '2026-12-21 10:00', '핀카', '가짜 이불', '재입고 언제 되나요?'],
     ['102', '2026-12-21 11:00', '핀카', '가짜 이불', '안녕하세요 핀카입니다. 답변드립니다.'],   // 우리 답변 → 문의 수에서 뺌

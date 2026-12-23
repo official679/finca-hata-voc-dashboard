@@ -49,6 +49,11 @@ function hashText(str) {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }
 const contentKey = (when, text) => hashText(`${when ? when.key : ''}|${String(text || '').replace(/\s+/g, '').slice(0, 300)}`);
+// 저장할 줄의 열쇠(source_key): 형식이 준 key → 글 번호(uid = 29CM 리뷰번호) → 둘 다 없으면 '작성 시각(분) + 글'
+//   번호가 있는 판매처는 같은 분(分)에 같은 글을 쓴 리뷰도 번호가 다르면 각각 저장 (2026-12-23)
+const sourceKeyOf = (r) => (r.key ? String(r.key) : r.uid ? String(r.uid) : contentKey(r.when, (r.title || '') + r.content));
+// 한 번에 올린 파일들 안에서 열쇠가 같은 줄은 한 줄로 (같은 글이 두 파일에 겹쳐 있을 때)
+const dropSameKey = (rows) => [...new Map(rows.map(r => [r.platform + '|' + r.source_key, r])).values()];
 
 // 파일 칸 → 정수. 소수점 아래는 버림: '4.5' → 4, '5.0' → 5 (2026-12-23 전에는 점을 지워 45·50으로 읽었음). 천 단위 쉼표는 지움: '1,234' → 1234
 const num = (v) => { const m = String(v ?? '').replace(/,/g, '').match(/-?\d+/); return m ? parseInt(m[0], 10) : null; };
@@ -59,7 +64,9 @@ const FILE_FORMATS = [
     map: (r) => ({ brand: normBrand(r.front_brand_name), platform: '29CM', product_name: r.item_name, rating: num(r.point), content: r.contents, when: parseWhen(r.insert_timestamp), order_no: r.order_serial }) },
   { kind: 'review', label: '29CM 리뷰 (파트너 화면)', headers: ['리뷰번호', '상품명', '별점', '리뷰 내용', '등록일시'],
     // 핀카·하타가 한 파일에 섞여 나옴: 29CM 하타 상품명엔 항상 'HaTA'가 들어감 → 없으면 핀카 (브랜드 선택 칸이 이 시트까지 덮어쓰지 않게, 2026-10-06)
-    map: (r) => ({ brand: /hata/i.test(String(r['상품명'] || '')) ? '하타' : '핀카', platform: '29CM', product_name: r['상품명'], rating: num(r['별점']), content: r['리뷰 내용'], when: parseWhen(r['등록일시']), order_no: r['주문번호'] }) },
+    // 리뷰번호로 구분(uid): 한 고객이 같은 분(分)에 같은 문구로 쓴 리뷰도 각각 셈 (2026-12-23, 12/21 파일 37건이 35건으로 합쳐졌음 · 아임웹은 12/14부터 리뷰ID)
+    //   key가 아니라 uid인 이유 = 글 없는 리뷰는 전처럼 저장하지 않으려고 (key를 주면 글이 없어도 저장됨)
+    map: (r) => ({ uid: String(r['리뷰번호'] ?? '').trim() ? 'R29' + String(r['리뷰번호']).trim() : '', brand: /hata/i.test(String(r['상품명'] || '')) ? '하타' : '핀카', platform: '29CM', product_name: r['상품명'], rating: num(r['별점']), content: r['리뷰 내용'], when: parseWhen(r['등록일시']), order_no: r['주문번호'] }) },
   { kind: 'review', label: '아임웹 리뷰', headers: ['리뷰작성일', '리뷰본문', '상품명', '리뷰별점'],
     // 크리마 리뷰ID로 구분: 한 고객이 여러 상품에 같은 문구로 쓴 리뷰도 각각 셈 (2026-12-14, 카페 13건이 1건으로 합쳐졌음)
     map: (r) => ({ key: r['리뷰ID'] ? 'CR' + String(r['리뷰ID']).trim() : '', platform: '아임웹', product_name: r['상품명'], rating: num(r['리뷰별점']), content: r['리뷰본문'], when: parseWhen(r['리뷰작성일']), order_no: r['주문번호'] }) },
@@ -306,12 +313,12 @@ function UploadPanel({ configs, onDone, guide }) {
         }
         const rows = src.map(r => ({
           ...cfg.toRow(r), brand: r.brand, platform: r.platform,
-          source_key: r.key ? String(r.key) : contentKey(r.when, (r.title || '') + r.content),
+          source_key: sourceKeyOf(r),
           ...(cfg.linkProducts === false ? {} : { product_id: match(r.product_name) }),
         })).map(cfg.finishRow || (x => x));
         if (!rows.length) continue;
         // 같은 파일 안의 중복 제거
-        let unique = [...new Map(rows.map(r => [r.platform + '|' + r.source_key, r])).values()];
+        let unique = dropSameKey(rows);
         // 이미 저장된 것과 같은 날·같은 판매처·같은 내용이면 건너뜀 (다른 형식의 파일로 같은 리뷰를 다시 올린 경우)
         let sameContent = 0, orderFilled = 0;
         if (cfg.dedupeByContent && unique.length) {
