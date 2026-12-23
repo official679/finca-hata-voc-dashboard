@@ -226,6 +226,8 @@ window.runRuleChecks = async function () {
   await check('해피톡 유형 맞추기 (htType)', "불량/오배송 문의 · 주문취소/변경 · 교환/반품 · 입고 문의 · 잡담", () => ['불량/오배송 문의', '주문취소/변경', '교환/반품', '입고 문의', '잡담'].map(htType), ['불량·오배송', '취소·변경', '교환·반품', '재입고', '기타']);
   const callSheet = (await readUploadFile(fakeFile('가짜_전화.csv', ['전화 날짜', '총 인입', '배송', '반품', '교환', '취소/변경', '상품', '기타', '총 발신'], [['2026-12-21', '10', '1', '1', '0', '1', '1', '2', '7']]), ['call']))[0];
   await check('전화 파일: 총 인입이 번호별 합보다 많으면 남는 수는 기타', "총 인입 10 · 번호별 합 6", () => callSheet.rows[0].calls, { call_delivery: 1, call_return: 1, call_exchange: 0, call_cancel: 1, call_product: 1, call_etc: 6, call_out: 7 });
+  const callSheet2 = (await readUploadFile(fakeFile('가짜_전화2.csv', ['전화 날짜', '총 인입', '배송', '반품', '교환', '취소/변경', '상품', '기타', '총 발신'], [['2026-12-21', '3.0', '1.0', '0', '0', '0', '0', '2.0', '1,200']]), ['call']))[0];
+  await check("전화 파일: '3.0'처럼 소수점이 붙어도 3 · 쉼표 든 수", "총 인입 '3.0' · 배송 '1.0' · 기타 '2.0' · 발신 '1,200'", () => pick(callSheet2.rows[0].calls, ['call_delivery', 'call_etc', 'call_out']), { call_delivery: 1, call_etc: 2, call_out: 1200 });
 
   // ---------------------------------------------------------------- 11
   group = '11. 파일 값 읽기 (날짜 · 별점)';
@@ -234,7 +236,13 @@ window.runRuleChecks = async function () {
   await check('날짜가 아니면 null', "'날짜 아님'", () => parseWhen('날짜 아님'), null);
   await check('별점 글자 → 숫자', "'5'", () => num('5'), 5);
   await check('별점 숫자 그대로', "4", () => num(4), 4);
-  await check("소수점 별점은 5점을 넘으면 안 됨 (지금은 '4.5' → 45로 읽음)", "'4.5'", () => num('4.5') <= 5, true, { known: true });
+  await check("소수점 별점은 버림 (45로 읽지 않음)", "'4.5'", () => num('4.5'), 4);
+  await check("'5.0'은 5점", "'5.0'", () => num('5.0'), 5);
+  await check('엑셀 숫자 칸의 소수점도 버림', "4.5 (숫자)", () => num(4.5), 4);
+  await check("3.5점 = 3점 → 부정 리뷰 (1~3점)", "'3.5'", () => [num('3.5'), autoReviewCheck(num('3.5'), '그냥 그래요')], [3, '부정']);
+  await check("글자가 붙은 별점", "'5점' · '★ 4'", () => [num('5점'), num('★ 4')], [5, 4]);
+  await check('천 단위 쉼표는 지우고 읽음', "'1,234'", () => num('1,234'), 1234);
+  await check('빈 칸 · 숫자 없는 칸 = 값 없음', "'' · null · '없음'", () => [num(''), num(null), num('없음')], [null, null, null]);
 
   // ---------------------------------------------------------------- 12
   group = '12. 검사 자체';

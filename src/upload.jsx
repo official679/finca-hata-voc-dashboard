@@ -50,7 +50,8 @@ function hashText(str) {
 }
 const contentKey = (when, text) => hashText(`${when ? when.key : ''}|${String(text || '').replace(/\s+/g, '').slice(0, 300)}`);
 
-const num = (v) => { const n = parseInt(String(v).replace(/[^\d-]/g, ''), 10); return Number.isFinite(n) ? n : null; };
+// 파일 칸 → 정수. 소수점 아래는 버림: '4.5' → 4, '5.0' → 5 (2026-12-23 전에는 점을 지워 45·50으로 읽었음). 천 단위 쉼표는 지움: '1,234' → 1234
+const num = (v) => { const m = String(v ?? '').replace(/,/g, '').match(/-?\d+/); return m ? parseInt(m[0], 10) : null; };
 
 // kind: review | board. 순서 중요 (더 구체적인 형식을 먼저)
 const FILE_FORMATS = [
