@@ -533,6 +533,9 @@ a.todo-kpi .kpi-sub { color: var(--primary); }
 .cx-score { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; margin-bottom: 16px; }
 .cx-score-num { font-size: 40px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
 .cx-score-num small { font-size: 16px; font-weight: 500; color: var(--muted); }
+.cx-ytd { padding-left: 24px; border-left: 1px solid var(--border); font-size: 13px; }
+.cx-ytd-num { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.3; }
+.cx-ytd-num small { font-size: 14px; font-weight: 500; color: var(--muted); }
 .cx-score-side { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .cx-trend { margin-left: auto; height: 56px; }
 /* 상품명 검색 목록 */

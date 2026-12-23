@@ -64,9 +64,10 @@ function KpiPage() {
 
   const idx = months.indexOf(ym);
   const trendMonths = months.slice(Math.max(0, idx - 5), idx + 1);
+  const ytdMonths = months.filter(m => m.slice(0, 4) === ym.slice(0, 4) && m <= ym);   // 누적 = 그 해 첫 달 ~ 고른 달
   useEffect(() => {
     let alive = true;
-    const need = trendMonths.filter(m => !store[`${brand}|${m}`]);
+    const need = [...new Set([...ytdMonths, ...trendMonths])].filter(m => !store[`${brand}|${m}`]);
     need.forEach(m => loadCxMonth(brand, m)
       .then(s => { if (alive) setStore(p => ({ ...p, [`${brand}|${m}`]: s })); })
       .catch(e => { if (alive) setErr(e.message || String(e)); }));
@@ -85,18 +86,17 @@ function KpiPage() {
 
   const defs = CX_DEFS.filter(d => d.w[brand]);
   // 한 달 값 + 분자·분모 (원본 수 표시용)
-  const calc = (m) => {
-    const s = store[`${brand}|${m}`];
-    if (!s) return null;
+  const calcOf = (s, rep) => {
     const mis = s.misshipOrders.filter(no => !notMisship(no));
     const pct = (n, d) => (d ? n / d * 100 : null);
     const causes = Object.fromEntries([...CX_MISSHIP_CAUSES, '원인 미입력'].map(k => [k, mis.filter(no => causeOf(no) === k).length]));
     return {
       s, causes, excluded: s.misshipOrders.length - mis.length,
-      v: { positive: pct(s.reviews - s.negative, s.reviews), defect: pct(s.defect, s.orders), misship: pct(mis.length, s.orders), detail: pct(s.detail, s.orders), restock: pct(s.restock, s.board), repurchase: repOf(m) },
+      v: { positive: pct(s.reviews - s.negative, s.reviews), defect: pct(s.defect, s.orders), misship: pct(mis.length, s.orders), detail: pct(s.detail, s.orders), restock: pct(s.restock, s.board), repurchase: rep },
       nd: { positive: [s.reviews - s.negative, s.reviews, '리뷰'], defect: [s.defect, s.orders, '주문'], misship: [mis.length, s.orders, '주문'], detail: [s.detail, s.orders, '주문'], restock: [s.restock, s.board, '문의'] },
     };
   };
+  const calc = (m) => { const s = store[`${brand}|${m}`]; return s ? calcOf(s, repOf(m)) : null; };
   const indexOf = (r) => {
     if (!r) return null;
     let sum = 0, max = 0;
@@ -106,6 +106,23 @@ function KpiPage() {
 
   const cur = calc(ym);
   const idxCur = indexOf(cur);
+  // 올해 누적 (2026-12-23 사용자: 연간 목표 95·90은 1년치 자료로 한 번 계산) — 달 점수 평균 X, 원본 건수를 합쳐서 계산
+  //   주문 파일이 없는 달은 분모가 없어서 통째로 뺌 · 재구매율은 건수가 없어 입력한 달 평균
+  const ytdReady = ytdMonths.every(m => store[`${brand}|${m}`]);
+  const ytdUsed = ytdReady ? ytdMonths.filter(m => store[`${brand}|${m}`].orders) : [];
+  const ytdReps = ytdUsed.map(repOf).filter(v => v !== null);
+  const ytdSum = (k) => ytdUsed.reduce((a, m) => a + store[`${brand}|${m}`][k], 0);
+  const ytd = !ytdUsed.length ? null : indexOf(calcOf({
+    ...Object.fromEntries(['orders', 'defect', 'reviews', 'negative', 'board', 'restock', 'detail'].map(k => [k, ytdSum(k)])),
+    misshipOrders: [...new Set(ytdUsed.flatMap(m => store[`${brand}|${m}`].misshipOrders))],
+  }, ytdReps.length ? ytdReps.reduce((a, v) => a + v, 0) / ytdReps.length : null));
+  const mNo = (m) => Number(m.slice(5));
+  const ytdSkipped = ytdReady ? ytdMonths.filter(m => !ytdUsed.includes(m)) : [];
+  const ytdRange = ytdUsed.length > 1 ? `${mNo(ytdUsed[0])}~${mNo(ytdUsed[ytdUsed.length - 1])}월` : ytdUsed.length ? `${mNo(ytdUsed[0])}월` : '';
+  const ytdNote = [
+    ytdSkipped.length ? `${ytdSkipped.map(mNo).join('·')}월은 주문 파일이 없어 뺌` : '',
+    brand === '핀카' && ytdReps.length && ytdReps.length < ytdUsed.length ? `재구매율은 입력한 ${ytdReps.length}달 평균` : '',
+  ].filter(Boolean).join(' · ');
   const prevYm = idx > 0 ? months[idx - 1] : null;
   const prev = prevYm ? calc(prevYm) : null;
   const fmt = (v, d) => (v === null || v === undefined || !Number.isFinite(v) ? '-' : `${v.toFixed(d.digits)}%`);
@@ -135,6 +152,11 @@ function KpiPage() {
       <div className="card cx-score">
         {!cur ? <div className="muted">불러오는 중...</div> : <>
           <div className="cx-score-num">{idxCur ? idxCur.sum.toFixed(1) : '-'}<small> / {idxCur ? idxCur.max : 100}점</small></div>
+          <div className="cx-ytd" title="달 점수 평균이 아니라, 그 해 자료를 모두 합쳐서 한 번 계산한 점수예요">
+            <div className="muted">{ym.slice(0, 4) === toISODate(new Date()).slice(0, 4) ? '올해' : `${ym.slice(0, 4)}년`} 누적{ytdRange && ` (${ytdRange})`}</div>
+            <div className="cx-ytd-num">{!ytdReady ? '…' : ytd ? ytd.sum.toFixed(1) : '-'}<small> / {ytd ? ytd.max : 100}점</small></div>
+            {ytdNote && <div className="hint">{ytdNote}</div>}
+          </div>
           <div className="cx-score-side">
             {missingRep && <div className="chip chip-red">재구매율 미입력 → 10점 빼고 계산</div>}
             {prev && indexOf(prev) && idxCur && <div className="muted">지난달 {indexOf(prev).sum.toFixed(1)}점 {idxCur.sum >= indexOf(prev).sum ? <span style={{ color: 'var(--success)' }}>▲</span> : <span style={{ color: 'var(--danger)' }}>▼</span>}</div>}
