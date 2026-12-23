@@ -74,6 +74,9 @@ window.runRuleChecks = async function () {
   await check('올릴 때 자동 체크: 4~5점 = 긍정', "5점 '좋아요'", () => autoReviewCheck(5, '좋아요'), '긍정');
   await check('올릴 때 자동 체크: 4~5점 + 불만 말 + 아쉬움 표현 = 체크필요', "5점 '보풀이 생겨서 아쉬워요'", () => autoReviewCheck(5, '보풀이 생겨서 아쉬워요'), '체크필요');
   await check('별점이 없으면 체크도 없음', "별점 없음", () => autoReviewCheck(null, '좋아요'), null);
+  const reportCount = (ratings) => { const x = reportInsights('핀카', { boards: [], reviews: ratings.map(rating => ({ brand: '핀카', rating, check_status: null, content: '가짜 글', product_name: '가짜 이불', written_at: '2026-12-21T12:00:00+09:00' })) }, [], '2026-12-21', '2026-12-21', '2026-12-15', new Map()); return { neg: x.neg.length, pos: x.pos.length }; };
+  await check('데일리 리포트: 체크가 빈 5점은 몇 번째 줄이든 부정 아님', "체크 없는 5점 10건", () => reportCount(Array(10).fill(5)), { neg: 0, pos: 10 });
+  await check('데일리 리포트: 체크가 빈 1~3점은 첫 줄부터 부정', "체크 없는 1·3·4점", () => reportCount([1, 3, 4]), { neg: 2, pos: 1 });
 
   // ---------------------------------------------------------------- 5
   group = '5. 자동 합계 · 과실 반품교환 수 (withAutoTotals · faults)';
@@ -182,6 +185,12 @@ window.runRuleChecks = async function () {
   await check('다시 올리기: 같은 상품·주문 3건에 같은 글 → 이미 저장된 주문은 건너뛰고 나머지 2건이 들어감', "이미 있는 것 = ORD-33 1건, 파일 = ORD-31·32·33", () => toAdd(threeOrders, [saved({ product_name: '가짜 이불', order_no: 'ORD-33' })]).map(r => r.order_no), ['ORD-31', 'ORD-32']);
   await check('다시 올리기: 이미 있는 개수만큼만 건너뜀 (상품명이 다르게 저장돼 있어도) · 빈 주문번호는 채움', "이미 있는 것 = 주문번호 없는 2건, 파일 = 3건",
     () => { const r = sameContentPairs(threeOrders, [saved({ id: 901, product_name: '다른 이름 A' }), saved({ id: 902, product_name: '다른 이름 B' })]); return { skip: r.skip.size, fill: r.fill.map(f => `${f.id}=${f.order_no}`) }; }, { skip: 2, fill: ['901=ORD-31', '902=ORD-32'] });
+  // 따로 올린 파일 (2026-12-23): 브랜드나 주문번호가 다르면 글이 같아도 다른 리뷰
+  const oneRow = (o) => ({ brand: '하타', platform: '무신사', written_at: '2026-12-21T15:00:00+09:00', content: '선물하려고 샀어요', product_name: 'HaTA Fake Bag', order_no: null, ...o });
+  await check('따로 올리기: 핀카에 같은 글이 있어도 하타 리뷰는 들어감', "이미 있는 것 = 핀카 1건, 파일 = 하타 1건 (주문번호 없는 판매처)", () => toAdd([oneRow()], [saved({ platform: '무신사', brand: '핀카', product_name: '가짜 이불' })]).length, 1);
+  await check('따로 올리기: 주문번호가 다르면 같은 글이어도 들어감', "이미 있는 것 = ORD-41, 파일 = ORD-42", () => toAdd([oneRow({ order_no: 'ORD-42' })], [saved({ platform: '무신사', brand: '하타', product_name: 'HaTA Fake Bag', order_no: 'ORD-41' })]).length, 1);
+  await check('같은 파일을 다시 올리면 0건 (주문번호 있는 판매처 · 없는 판매처)', "이미 있는 것과 같은 줄", () => [
+    toAdd(threeOrders, threeOrders.map(r => ({ ...r }))).length, toAdd([oneRow()], [oneRow({ id: 903 })]).length], [0, 0]);
   await check('다시 올리기: 글이 같아도 쓴 날이 다르면 새 리뷰', "이미 있는 것 = 전날 쓴 같은 글 1건, 파일 = 2건", () => toAdd(twoItems, [saved({ written_at: '2026-12-20T06:00:00+00:00', product_name: '가짜 베개', order_no: 'ORD-21' })]).length, 2);
   const bdSheet = (await readUploadFile(fakeFile('가짜_29CM_QnA.csv', ['문의번호', '작성일', '브랜드', '상품명', '문의 내용'], [
     ['101', '2026-12-21 10:00', '핀카', '가짜 이불', '재입고 언제 되나요?'],

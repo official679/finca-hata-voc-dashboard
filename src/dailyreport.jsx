@@ -209,7 +209,8 @@ function reportInsights(brand, extra, vocs, from, to, week0, productById) {
     .map(x => ({ ...x, wantText: [...x.wants.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([l, n]) => (n > 1 ? `${l} ${n}` : l)).join(' · ') }));
   // 리뷰
   const reviews = extra.reviews.filter(r => r.brand === brand);
-  const neg = reviews.filter(isNegReview), pos = reviews.filter(r => !isNegReview(r) && (r.rating !== null || r.check_status));
+  // filter(isNegReview)로 줄여 쓰면 안 됨: 줄 순번이 '부정 기준 점수' 자리로 들어가 체크가 빈 5점도 부정이 됨 (2026-12-23)
+  const neg = reviews.filter(r => isNegReview(r)), pos = reviews.filter(r => !isNegReview(r) && (r.rating !== null || r.check_status));
   const themes = (rows, negative) => {
     const m = new Map(); rows.forEach(r => reviewThemes(r.content, negative).forEach(t => m.set(t, (m.get(t) || 0) + 1)));
     return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);

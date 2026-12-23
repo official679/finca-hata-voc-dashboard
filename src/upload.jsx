@@ -58,11 +58,13 @@ const dropSameKey = (rows) => [...new Map(rows.map(r => [r.platform + '|' + r.so
 //   (같은 글 리뷰가 여러 건일 수 있음: 한 고객이 여러 상품·주문에 같은 문구)
 //   짝짓는 순서 = 주문번호·상품명이 둘 다 같은 줄 → 주문번호가 같은 줄 → 상품명이 같은 줄 → 남은 것끼리 차례대로.
 //   예전 열쇠(분+글)로 1건만 저장된 묶음을 다시 올리면, 저장돼 있는 그 줄은 건너뛰고 빠졌던 줄이 들어감 (2026-12-23)
+//   브랜드가 다르거나, 주문번호가 둘 다 있는데 다르면 = 다른 리뷰라 짝짓지 않음 (2026-12-23: 핀카 '좋아요'가 있으면 따로 올린 하타 '좋아요'가 빠졌음)
 //   fill = 이미 있는 리뷰인데 주문번호가 비어 있어 이번 파일의 주문번호로 채울 것
 const sameContentPairs = (rows, existing) => {
   const text = (s) => String(s || '').replace(/\s+/g, '').slice(0, 60);
   const keyOf = (x) => `${x.platform}|${kstDay(x.written_at)}|${text(x.content)}`;
   const same = (a, b) => !!a && !!b && String(a) === String(b);
+  const differ = (a, b) => !!a && !!b && String(a) !== String(b);   // 한쪽이 비어 있으면 '다르다'고 보지 않음 (예전 리뷰는 주문번호가 없을 수 있음)
   const olds = new Map(), news = new Map();
   existing.forEach(e => { const k = keyOf(e); if (!olds.has(k)) olds.set(k, []); olds.get(k).push(e); });
   rows.forEach(r => { const k = keyOf(r); if (!text(r.content) || !olds.has(k)) return; if (!news.has(k)) news.set(k, []); news.get(k).push(r); });
@@ -77,7 +79,7 @@ const sameContentPairs = (rows, existing) => {
     const left = [...olds.get(k)];
     steps.forEach(match => list.forEach(r => {
       if (skip.has(r)) return;
-      const i = left.findIndex(e => match(r, e));
+      const i = left.findIndex(e => !differ(r.brand, e.brand) && !differ(r.order_no, e.order_no) && match(r, e));
       if (i < 0) return;
       const [e] = left.splice(i, 1);
       skip.add(r);
@@ -357,7 +359,7 @@ function UploadPanel({ configs, onDone, guide }) {
           setBusy(`${KIND_LABEL[kind]} 이미 있는지 확인 중...`);
           const days = unique.map(r => kstDay(r.written_at)).filter(Boolean).sort();
           if (days.length) {
-            const existing = await fetchAll(() => db.from(cfg.table).select('id,platform,written_at,content,order_no,product_name')
+            const existing = await fetchAll(() => db.from(cfg.table).select('id,brand,platform,written_at,content,order_no,product_name')
               .gte('written_at', `${days[0]}T00:00:00+09:00`).lte('written_at', `${days[days.length - 1]}T23:59:59+09:00`).order('id'));
             // 같은 날·같은 내용 리뷰가 여러 개일 수 있음(한 고객이 여러 상품에 같은 문구) → 이미 있는 개수만큼만 건너뜀 (짝짓는 순서는 sameContentPairs)
             const { skip, fill } = sameContentPairs(unique, existing);   // fill = 이미 있는 리뷰인데 주문번호가 비어 있으면 이번 파일의 주문번호로 채움
