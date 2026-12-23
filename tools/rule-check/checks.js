@@ -172,6 +172,17 @@ window.runRuleChecks = async function () {
   const noNoSheet = (await readUploadFile(fakeFile('가짜_무신사_리뷰.csv', ['상품명', '후기 내용', '평점', '등록일시'],
     [['가짜 이불', '선물하려고 샀어요', '5', '2026.12.21 15:00:10'], ['가짜 이불', '선물하려고 샀어요', '5', '2026.12.21 15:00:20'], ['가짜 이불', '선물하려고 샀어요', '5', '2026.12.21 15:01:00']]), ['review']))[0];
   await check('리뷰번호가 없는 파일(무신사 등): 같은 분·같은 글은 1건, 분이 다르면 따로', "같은 글 3줄 (15:00에 2줄 · 15:01에 1줄)", () => dropSameKey(store(REVIEW_UPLOAD, noNoSheet.rows.map(r => ({ ...r, brand: '핀카' })), UP)).length, 2);
+  // 지난 파일을 다시 올릴 때 (2026-12-23): 이미 저장된 리뷰와 '같은 날·같은 내용'인 줄은 이미 있는 개수만큼 건너뜀 — 주문번호·상품명이 같은 줄부터 짝지음
+  const again = async (rows) => (await readUploadFile(fakeFile('가짜_29CM_리뷰_다시.csv', ['리뷰번호', '상품명', '별점', '리뷰 내용', '등록일시', '주문번호'], rows), ['review']))[0].rows;
+  const saved = (o) => ({ id: 900, platform: '29CM', written_at: '2026-12-21T06:00:00+00:00', content: '선물하려고 샀어요', ...o });   // DB는 시각을 UTC로 돌려줌 (= 한국 15:00)
+  const toAdd = (rows, existing) => { const { skip } = sameContentPairs(rows, existing); return rows.filter(r => !skip.has(r)); };
+  const twoItems = store(REVIEW_UPLOAD, await again([['21', '가짜 이불', '5', '선물하려고 샀어요', '2026.12.21 15:00:10', 'ORD-21'], ['22', '가짜 베개', '5', '선물하려고 샀어요', '2026.12.21 15:00:20', 'ORD-21']]), UP);
+  await check('다시 올리기: 한 주문·두 상품에 같은 글 → 이미 저장된 상품은 건너뛰고 빠졌던 상품이 들어감', "이미 있는 것 = '가짜 베개' 1건, 파일 = 이불·베개 2건", () => toAdd(twoItems, [saved({ product_name: '가짜 베개', order_no: 'ORD-21' })]).map(r => r.product_name), ['가짜 이불']);
+  const threeOrders = store(REVIEW_UPLOAD, await again(['31', '32', '33'].map((no, i) => [no, '가짜 이불', '5', '선물하려고 샀어요', `2026.12.21 15:00:${i + 1}0`, `ORD-${no}`])), UP);
+  await check('다시 올리기: 같은 상품·주문 3건에 같은 글 → 이미 저장된 주문은 건너뛰고 나머지 2건이 들어감', "이미 있는 것 = ORD-33 1건, 파일 = ORD-31·32·33", () => toAdd(threeOrders, [saved({ product_name: '가짜 이불', order_no: 'ORD-33' })]).map(r => r.order_no), ['ORD-31', 'ORD-32']);
+  await check('다시 올리기: 이미 있는 개수만큼만 건너뜀 (상품명이 다르게 저장돼 있어도) · 빈 주문번호는 채움', "이미 있는 것 = 주문번호 없는 2건, 파일 = 3건",
+    () => { const r = sameContentPairs(threeOrders, [saved({ id: 901, product_name: '다른 이름 A' }), saved({ id: 902, product_name: '다른 이름 B' })]); return { skip: r.skip.size, fill: r.fill.map(f => `${f.id}=${f.order_no}`) }; }, { skip: 2, fill: ['901=ORD-31', '902=ORD-32'] });
+  await check('다시 올리기: 글이 같아도 쓴 날이 다르면 새 리뷰', "이미 있는 것 = 전날 쓴 같은 글 1건, 파일 = 2건", () => toAdd(twoItems, [saved({ written_at: '2026-12-20T06:00:00+00:00', product_name: '가짜 베개', order_no: 'ORD-21' })]).length, 2);
   const bdSheet = (await readUploadFile(fakeFile('가짜_29CM_QnA.csv', ['문의번호', '작성일', '브랜드', '상품명', '문의 내용'], [
     ['101', '2026-12-21 10:00', '핀카', '가짜 이불', '재입고 언제 되나요?'],
     ['102', '2026-12-21 11:00', '핀카', '가짜 이불', '안녕하세요 핀카입니다. 답변드립니다.'],   // 우리 답변 → 문의 수에서 뺌

@@ -54,6 +54,38 @@ const contentKey = (when, text) => hashText(`${when ? when.key : ''}|${String(te
 const sourceKeyOf = (r) => (r.key ? String(r.key) : r.uid ? String(r.uid) : contentKey(r.when, (r.title || '') + r.content));
 // 한 번에 올린 파일들 안에서 열쇠가 같은 줄은 한 줄로 (같은 글이 두 파일에 겹쳐 있을 때)
 const dropSameKey = (rows) => [...new Map(rows.map(r => [r.platform + '|' + r.source_key, r])).values()];
+// 이미 저장된 리뷰(existing)와 '같은 판매처·같은 날·같은 내용'인 새 줄 찾기 → 건너뛸 줄(skip). 이미 있는 개수만큼만
+//   (같은 글 리뷰가 여러 건일 수 있음: 한 고객이 여러 상품·주문에 같은 문구)
+//   짝짓는 순서 = 주문번호·상품명이 둘 다 같은 줄 → 주문번호가 같은 줄 → 상품명이 같은 줄 → 남은 것끼리 차례대로.
+//   예전 열쇠(분+글)로 1건만 저장된 묶음을 다시 올리면, 저장돼 있는 그 줄은 건너뛰고 빠졌던 줄이 들어감 (2026-12-23)
+//   fill = 이미 있는 리뷰인데 주문번호가 비어 있어 이번 파일의 주문번호로 채울 것
+const sameContentPairs = (rows, existing) => {
+  const text = (s) => String(s || '').replace(/\s+/g, '').slice(0, 60);
+  const keyOf = (x) => `${x.platform}|${kstDay(x.written_at)}|${text(x.content)}`;
+  const same = (a, b) => !!a && !!b && String(a) === String(b);
+  const olds = new Map(), news = new Map();
+  existing.forEach(e => { const k = keyOf(e); if (!olds.has(k)) olds.set(k, []); olds.get(k).push(e); });
+  rows.forEach(r => { const k = keyOf(r); if (!text(r.content) || !olds.has(k)) return; if (!news.has(k)) news.set(k, []); news.get(k).push(r); });
+  const steps = [
+    (r, e) => same(r.order_no, e.order_no) && same(r.product_name, e.product_name),
+    (r, e) => same(r.order_no, e.order_no),
+    (r, e) => same(r.product_name, e.product_name),
+    () => true,
+  ];
+  const skip = new Set(), fill = [];
+  news.forEach((list, k) => {
+    const left = [...olds.get(k)];
+    steps.forEach(match => list.forEach(r => {
+      if (skip.has(r)) return;
+      const i = left.findIndex(e => match(r, e));
+      if (i < 0) return;
+      const [e] = left.splice(i, 1);
+      skip.add(r);
+      if (!e.order_no && r.order_no) fill.push({ id: e.id, order_no: r.order_no });
+    }));
+  });
+  return { skip, fill };
+};
 
 // 파일 칸 → 정수. 소수점 아래는 버림: '4.5' → 4, '5.0' → 5 (2026-12-23 전에는 점을 지워 45·50으로 읽었음). 천 단위 쉼표는 지움: '1,234' → 1234
 const num = (v) => { const m = String(v ?? '').replace(/,/g, '').match(/-?\d+/); return m ? parseInt(m[0], 10) : null; };
@@ -323,24 +355,14 @@ function UploadPanel({ configs, onDone, guide }) {
         let sameContent = 0, orderFilled = 0;
         if (cfg.dedupeByContent && unique.length) {
           setBusy(`${KIND_LABEL[kind]} 이미 있는지 확인 중...`);
-          const dayOf = (iso) => (iso ? toISODate(new Date(iso)) : '');
-          const norm = (s) => String(s || '').replace(/\s+/g, '').slice(0, 60);
-          const days = unique.map(r => dayOf(r.written_at)).filter(Boolean).sort();
+          const days = unique.map(r => kstDay(r.written_at)).filter(Boolean).sort();
           if (days.length) {
-            const existing = await fetchAll(() => db.from(cfg.table).select('id,platform,written_at,content,order_no')
+            const existing = await fetchAll(() => db.from(cfg.table).select('id,platform,written_at,content,order_no,product_name')
               .gte('written_at', `${days[0]}T00:00:00+09:00`).lte('written_at', `${days[days.length - 1]}T23:59:59+09:00`).order('id'));
-            // 같은 날·같은 내용 리뷰가 여러 개일 수 있음(한 고객이 여러 상품에 같은 문구) → 이미 있는 개수만큼만 건너뜀
-            const seen = new Map();
-            existing.forEach(e => { const k = `${e.platform}|${dayOf(e.written_at)}|${norm(e.content)}`; if (!seen.has(k)) seen.set(k, []); seen.get(k).push(e); });
-            const before = unique.length;
-            const fill = [];   // 이미 있는 리뷰인데 주문번호가 비어 있으면 이번 파일의 주문번호로 채움
-            unique = unique.filter(r => {
-              const e = norm(r.content) && seen.get(`${r.platform}|${dayOf(r.written_at)}|${norm(r.content)}`)?.shift();
-              if (!e) return true;
-              if (!e.order_no && r.order_no) { fill.push({ id: e.id, order_no: r.order_no }); e.order_no = r.order_no; }
-              return false;
-            });
-            sameContent = before - unique.length;
+            // 같은 날·같은 내용 리뷰가 여러 개일 수 있음(한 고객이 여러 상품에 같은 문구) → 이미 있는 개수만큼만 건너뜀 (짝짓는 순서는 sameContentPairs)
+            const { skip, fill } = sameContentPairs(unique, existing);   // fill = 이미 있는 리뷰인데 주문번호가 비어 있으면 이번 파일의 주문번호로 채움
+            unique = unique.filter(r => !skip.has(r));
+            sameContent = skip.size;
             for (let i = 0; i < fill.length; i += 10) {
               setBusy(`이미 있는 리뷰에 주문번호 채우는 중... ${Math.min(i + 10, fill.length).toLocaleString()} / ${fill.length.toLocaleString()}`);
               const res = await Promise.all(fill.slice(i, i + 10).map(f => db.from(cfg.table).update({ order_no: f.order_no }).eq('id', f.id)));
