@@ -120,11 +120,13 @@ window.runRuleChecks = async function () {
     // 기간 안 주문인데 취소는 이미 전날 보고에 들어감 → 주문 1, 취소 0
     { id: ++ID, created_at: UP, brand: '핀카', platform: '무신사', source_key: 'OCx2', status: '주문', claim_status: null, order_no: 'M20261221-1', item_no: 'P1', order_date: DAY, cancel_seen_date: null },
     { id: ++ID, created_at: UP, brand: '핀카', platform: '무신사', source_key: 'OCx3', status: '취소', claim_status: null, order_no: 'M20261221-1', item_no: 'P1', order_date: DAY, cancel_seen_date: '2026-12-20' },
+    // 카카오선물하기 = CS 데일리 칸이 있는 판매처 (2026-12-30)
+    { id: ++ID, created_at: UP, brand: '핀카', platform: oclickPlatform('6. 카카오선물하기'), source_key: 'OCx4', status: '주문', claim_status: null, order_no: 'K20261221-1', item_no: 'P1', order_date: DAY, cancel_seen_date: null },
   ];
   T.review_items = []; T.board_items = []; T.return_items = []; T.happytalk_items = [];
   const fin = await countUploadsForReport(REPORT, '핀카');
   await check('주문건 = 판매처보조번호로 묶은 상품 수 · 출고전 취소 = 그날 처음 확인된 취소', "위 가짜 오클릭 + 늦은 취소 1 + 이미 센 취소 1", () => fin.byPlatform,
-    { '29CM': { orders: 2, cancels: 1 }, '아임웹': { orders: 1, cancels: 1 }, '무신사': { orders: 1 } });
+    { '29CM': { orders: 2, cancels: 1 }, '아임웹': { orders: 1, cancels: 1 }, '무신사': { orders: 1 }, '카카오선물하기': { orders: 1 } });
   await check('샘플·시딩·B2B는 CS 데일리 칸이 없는 판매처로 따로 알려 줌', "본사출고_샘플 기타", () => fin.others, ['본사출고_샘플 기타']);
   await check('보고일에 올린 주문 파일이 있음', "올린 시각 12/22 09:00", () => pick(fin.has, ['orders']).orders && !fin.stale.orders, true);
   T.order_items = T.order_items.map(r => ({ ...r, created_at: '2026-12-21T09:00:00+09:00' }));
